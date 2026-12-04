@@ -1,6 +1,9 @@
 name: AI PR Summary (local Ollama)
 
 on:
+  push:
+    branches:
+      - '**'
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review]
 
@@ -9,7 +12,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: pr-summary-${{ github.event.pull_request.number }}
+  group: pr-summary-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,7 +28,23 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const pull_number = context.payload.pull_request.number;
+            let pull_number = context.payload.pull_request?.number;
+
+            if (!pull_number && context.eventName === 'push') {
+              const branch = context.ref.replace('refs/heads/', '');
+              const { data: openPulls } = await github.rest.pulls.list({
+                owner,
+                repo,
+                state: 'open',
+                head: `${owner}:${branch}`,
+                per_page: 100,
+              });
+              pull_number = openPulls[0]?.number;
+              if (!pull_number) {
+                core.info(`No open pull request found for branch ${branch}; skipping summary.`);
+                return;
+              }
+            }
 
             // Read the patch through GitHub's API. Never check out or execute PR code.
             const { data: patch } = await github.rest.pulls.get({
