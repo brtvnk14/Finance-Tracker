@@ -19,6 +19,7 @@ jobs:
   summarize:
     # Register a self-hosted GitHub Actions runner on the machine running Ollama.
     runs-on: self-hosted
+    timeout-minutes: 20
     steps:
       - name: Generate and post summary
         uses: actions/github-script@v7
@@ -60,7 +61,7 @@ jobs:
               mediaType: { format: 'diff' },
             });
             const diff = String(patch);
-            const maxChars = 60000;
+            const maxChars = 30000;
             const clippedDiff = diff.length > maxChars
               ? `${diff.slice(0, maxChars)}\n\n[Diff truncated for the summary]`
               : diff;
@@ -83,7 +84,7 @@ jobs:
                   clippedDiff,
                 ].join('\n'),
               }),
-              signal: AbortSignal.timeout(180000),
+              signal: AbortSignal.timeout(600000),
             });
             if (!response.ok) {
               throw new Error(`Ollama returned HTTP ${response.status}: ${await response.text()}`);
