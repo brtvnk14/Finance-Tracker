@@ -18,6 +18,34 @@ jobs:
       contents: read
 
     steps:
+      - name: Add Git Bash to PATH
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $git = Get-Command git -ErrorAction SilentlyContinue
+          $candidates = @(
+            'C:\Program Files\Git\bin\bash.exe',
+            'C:\Program Files (x86)\Git\bin\bash.exe'
+          )
+
+          if ($git) {
+            $gitRoot = Split-Path (Split-Path $git.Source -Parent) -Parent
+            $candidates += Join-Path $gitRoot 'bin\bash.exe'
+          }
+
+          $bash = $candidates | Select-Object -Unique | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $bash) {
+            throw 'Git Bash was not found. Install Git for Windows on the self-hosted runner and restart its service.'
+          }
+
+          $bashDirectory = Split-Path $bash -Parent
+          Add-Content -Path $env:GITHUB_PATH -Value $bashDirectory
+          $gitUsrBin = Join-Path (Split-Path $bashDirectory -Parent) 'usr\bin'
+          if (Test-Path $gitUsrBin) {
+            Add-Content -Path $env:GITHUB_PATH -Value $gitUsrBin
+          }
+          Write-Host "Added Git Bash to PATH: $bashDirectory"
+
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
