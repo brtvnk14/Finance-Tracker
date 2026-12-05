@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Finance Tracker</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-button menu-toggle" id="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false">☰ <span>Menu</span></button>
+    <a class="brand" href="#dashboard">💰 Finance Tracker</a>
+    <div class="top-actions">
+      <button class="button secondary" id="undo-button" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button class="button secondary" id="redo-button" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
+      <label class="sr-only" for="profile-select">Profile</label><select id="profile-select" hidden aria-label="Profile"></select>
+      <button class="button secondary" id="lock-button" type="button" hidden>Lock</button>
+      <button class="button secondary" id="install-button" type="button" hidden>Install app</button>
+      <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch to dark theme" title="Toggle theme">◐</button>
+    </div>
+  </header>
+  <nav class="quick-tabs" aria-label="Quick navigation" id="quick-tabs"></nav>
+  <div class="layout">
+    <button class="menu-backdrop" id="menu-backdrop" type="button" aria-label="Close menu" tabindex="-1"></button>
+    <aside class="side-menu" id="side-menu" aria-label="Main navigation"></aside>
+    <main class="container">
+      <div id="banner-area" class="banner-area" aria-live="polite"></div>
+      <div id="view-root" tabindex="-1"></div>
+    </main>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+  <div id="dialog-host"></div>
+  <script src="js/storage.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
