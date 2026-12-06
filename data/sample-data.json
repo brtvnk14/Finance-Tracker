@@ -1,0 +1,348 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-30T12:00:00.000Z",
+  "salary": 136043,
+  "accounts": [
+    {
+      "id": "acct-hdfc-salary",
+      "name": "HDFC Salary Account",
+      "bank": "HDFC",
+      "type": "salary",
+      "last4": "1234",
+      "balance": 28000,
+      "reconciledOn": "2026-11-30"
+    },
+    {
+      "id": "acct-sbi-savings",
+      "name": "SBI Savings",
+      "bank": "SBI",
+      "type": "savings",
+      "last4": "5678",
+      "balance": 12000,
+      "reconciledOn": "2026-11-30"
+    }
+  ],
+  "settings": {},
+  "loans": [
+    {
+      "id": "loan-home",
+      "type": "home",
+      "name": "Home Loan",
+      "lender": "HDFC Bank",
+      "original": 4200000,
+      "balance": 3650000,
+      "rate": 8.25,
+      "emi": 35500,
+      "tenure": 210,
+      "startDate": "2021-06-01",
+      "dueDay": 5,
+      "prepayments": [],
+      "payments": [],
+      "rateChanges": [],
+      "rateHistory": []
+    },
+    {
+      "id": "loan-personal",
+      "type": "personal",
+      "name": "Personal Loan",
+      "lender": "SBI",
+      "original": 600000,
+      "balance": 318000,
+      "rate": 9.99,
+      "emi": 15200,
+      "tenure": 26,
+      "startDate": "2024-10-01",
+      "dueDay": 10,
+      "prepayments": [],
+      "payments": [],
+      "rateChanges": [],
+      "rateHistory": []
+    },
+    {
+      "id": "loan-card",
+      "type": "other",
+      "name": "Credit-card Loan",
+      "lender": "ICICI",
+      "original": 150000,
+      "balance": 72000,
+      "rate": 10.8,
+      "emi": 8000,
+      "tenure": 10,
+      "startDate": "2026-02-01",
+      "dueDay": 15,
+      "prepayments": [],
+      "payments": [],
+      "rateChanges": [],
+      "rateHistory": []
+    }
+  ],
+  "budget": [
+    {
+      "id": "budget-home",
+      "name": "Home & utilities",
+      "amount": 26000,
+      "type": "expense",
+      "icon": "🏠",
+      "rollover": false
+    },
+    {
+      "id": "budget-food",
+      "name": "Food",
+      "amount": 14000,
+      "type": "expense",
+      "icon": "🍲",
+      "rollover": false
+    },
+    {
+      "id": "budget-travel",
+      "name": "Travel",
+      "amount": 9000,
+      "type": "expense",
+      "icon": "🚗",
+      "rollover": false
+    },
+    {
+      "id": "budget-health",
+      "name": "Health",
+      "amount": 5000,
+      "type": "expense",
+      "icon": "🩺",
+      "rollover": false
+    },
+    {
+      "id": "budget-personal",
+      "name": "Personal",
+      "amount": 8000,
+      "type": "expense",
+      "icon": "🛍️",
+      "rollover": false
+    },
+    {
+      "id": "budget-invest",
+      "name": "Investments",
+      "amount": 25000,
+      "type": "saving",
+      "icon": "📈",
+      "rollover": true
+    },
+    {
+      "id": "budget-buffer",
+      "name": "Monthly buffer",
+      "amount": 6000,
+      "type": "saving",
+      "icon": "🪙",
+      "rollover": true
+    }
+  ],
+  "expenses": [],
+  "recurring": [],
+  "cards": [
+    {
+      "id": "card-hdfc",
+      "name": "HDFC Millennia",
+      "bank": "HDFC",
+      "last4": "2468",
+      "limit": 250000,
+      "outstanding": 18400,
+      "billDay": 20,
+      "dueDay": 8,
+      "minDue": 920,
+      "payments": []
+    }
+  ],
+  "goals": [
+    {
+      "id": "goal-vacation",
+      "name": "Vacation",
+      "icon": "🏖️",
+      "target": 180000,
+      "saved": 45000,
+      "deadline": "2027-12-31",
+      "note": "Annual trip fund"
+    }
+  ],
+  "targetAlloc": {
+    "equity": 65,
+    "debt": 25,
+    "gold": 10
+  },
+  "bills": [],
+  "monthBudgets": {},
+  "retirement": {},
+  "salaryPlan": [],
+  "investments": [
+    {
+      "id": "inv-mf",
+      "type": "mutual-fund",
+      "name": "Nifty 50 Index Fund",
+      "quantity": 0,
+      "buyPrice": 0,
+      "currentPrice": 0,
+      "invested": 180000,
+      "value": 214000,
+      "sip": 10000,
+      "units": 920.5,
+      "since": "2022-04-01",
+      "navDate": "2026-11-29",
+      "schemeCode": "120503"
+    },
+    {
+      "id": "inv-stock-1",
+      "type": "stock",
+      "name": "Reliance Industries",
+      "quantity": 20,
+      "buyPrice": 2450,
+      "currentPrice": 2870,
+      "invested": 49000,
+      "value": 57400,
+      "sip": 0,
+      "units": 20,
+      "since": "2023-01-10",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-stock-2",
+      "type": "stock",
+      "name": "HDFC Bank",
+      "quantity": 35,
+      "buyPrice": 1480,
+      "currentPrice": 1725,
+      "invested": 51800,
+      "value": 60375,
+      "sip": 0,
+      "units": 35,
+      "since": "2023-06-12",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-stock-3",
+      "type": "stock",
+      "name": "TCS",
+      "quantity": 12,
+      "buyPrice": 3350,
+      "currentPrice": 4120,
+      "invested": 40200,
+      "value": 49440,
+      "sip": 0,
+      "units": 12,
+      "since": "2024-02-20",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-fd",
+      "type": "fd",
+      "name": "SBI Fixed Deposit",
+      "quantity": 1,
+      "buyPrice": 100000,
+      "currentPrice": 108200,
+      "invested": 100000,
+      "value": 108200,
+      "sip": 0,
+      "units": 1,
+      "since": "2025-01-15",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-ppf",
+      "type": "ppf",
+      "name": "Public Provident Fund",
+      "quantity": 1,
+      "buyPrice": 95000,
+      "currentPrice": 106500,
+      "invested": 95000,
+      "value": 106500,
+      "sip": 0,
+      "units": 1,
+      "since": "2020-04-01",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-epf",
+      "type": "epf",
+      "name": "Employee Provident Fund",
+      "quantity": 1,
+      "buyPrice": 285000,
+      "currentPrice": 326000,
+      "invested": 285000,
+      "value": 326000,
+      "sip": 0,
+      "units": 1,
+      "since": "2018-07-01",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-nps",
+      "type": "nps",
+      "name": "National Pension System",
+      "quantity": 1,
+      "buyPrice": 80000,
+      "currentPrice": 92500,
+      "invested": 80000,
+      "value": 92500,
+      "sip": 5000,
+      "units": 1,
+      "since": "2021-08-01",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    },
+    {
+      "id": "inv-gold",
+      "type": "gold",
+      "name": "Sovereign Gold Bonds",
+      "quantity": 10,
+      "buyPrice": 5200,
+      "currentPrice": 7350,
+      "invested": 52000,
+      "value": 73500,
+      "sip": 0,
+      "units": 10,
+      "since": "2022-11-01",
+      "navDate": "2026-11-29",
+      "schemeCode": ""
+    }
+  ],
+  "insurance": [],
+  "emergency": {
+    "months": 6,
+    "includeFd": false
+  },
+  "tax": {},
+  "snapshots": [
+    {
+      "date": "2026-07-31",
+      "debt": 4210000,
+      "assets": 1080000,
+      "netWorth": -3130000
+    },
+    {
+      "date": "2026-08-31",
+      "debt": 4150000,
+      "assets": 1110000,
+      "netWorth": -3040000
+    },
+    {
+      "date": "2026-09-30",
+      "debt": 4090000,
+      "assets": 1145000,
+      "netWorth": -2945000
+    },
+    {
+      "date": "2026-10-31",
+      "debt": 4030000,
+      "assets": 1170000,
+      "netWorth": -2860000
+    },
+    {
+      "date": "2026-11-30",
+      "debt": 3970000,
+      "assets": 1200000,
+      "netWorth": -2770000
+    }
+  ]
+}
