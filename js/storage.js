@@ -395,15 +395,25 @@
   }
   function mergeState(current, incoming) {
     const left = normalize(current), right = normalize(incoming), merged = clone(left);
-    Object.keys(right).forEach(function (key) {
-      if (Array.isArray(right[key])) {
-        const items = new Map();
-        (Array.isArray(left[key]) ? left[key] : []).forEach(function (item, index) { items.set(item.id || item.date || 'left-' + index, clone(item)); });
-        right[key].forEach(function (item, index) { items.set(item.id || item.date || 'right-' + index, clone(item)); });
-        merged[key] = Array.from(items.values());
-      } else if (key === 'settings' || key === 'targetAlloc' || key === 'tax' || key === 'retirement' || key === 'emergency' || key === 'monthBudgets') merged[key] = deepMerge(left[key], right[key]);
-      else if (key !== 'updatedAt') merged[key] = clone(right[key]);
+    const byId = ['accounts','loans','cards','goals','investments','recurring','bills','salaryPlan','insurance'];
+    byId.forEach(function (key) {
+      const items = new Map();
+      (left[key] || []).forEach(function (item) { items.set(item.id, clone(item)); });
+      (right[key] || []).forEach(function (item) { if (!items.has(item.id)) items.set(item.id, clone(item)); });
+      merged[key] = Array.from(items.values());
     });
+    const budgetKeys = new Set((left.budget || []).map(function (item) { return item.type + '\u0000' + item.name.trim().toLocaleLowerCase(); }));
+    merged.budget = (left.budget || []).map(clone).concat((right.budget || []).filter(function (item) { const key = item.type + '\u0000' + item.name.trim().toLocaleLowerCase(); if (budgetKeys.has(key)) return false; budgetKeys.add(key); return true; }).map(clone));
+    const transactionKeys = new Set();
+    function transactionKey(item) { return JSON.stringify([item.date,item.type,item.amount,item.accountId,item.toId,item.category,item.note]); }
+    merged.expenses = (left.expenses || []).map(function (item) { transactionKeys.add(transactionKey(item)); return clone(item); }).concat((right.expenses || []).filter(function (item) { const key = transactionKey(item); if (transactionKeys.has(key)) return false; transactionKeys.add(key); return true; }).map(clone));
+    const snapshotMonths = new Set();
+    merged.snapshots = (left.snapshots || []).map(function (item) { snapshotMonths.add(item.date.slice(0,7)); return clone(item); }).concat((right.snapshots || []).filter(function (item) { const month = item.date.slice(0,7); if (snapshotMonths.has(month)) return false; snapshotMonths.add(month); return true; }).map(clone));
+    function currentWins(a, b) { const output = isPlainObject(b) ? clone(b) : {}; if (isPlainObject(a)) Object.keys(a).forEach(function (key) { output[key] = isPlainObject(a[key]) && isPlainObject(output[key]) ? currentWins(a[key], output[key]) : clone(a[key]); }); return output; }
+    merged.monthBudgets = currentWins(left.monthBudgets, right.monthBudgets);
+    merged.settings = currentWins(left.settings, right.settings);
+    Object.keys(right).forEach(function (key) { if (!Array.isArray(right[key]) && key !== 'settings' && key !== 'monthBudgets' && key !== 'updatedAt' && key !== 'salary') merged[key] = clone(right[key]); });
+    if (!(left.salary > 0)) merged.salary = right.salary;
     merged.updatedAt = (Date.parse(left.updatedAt) > Date.parse(right.updatedAt) ? left.updatedAt : right.updatedAt);
     return normalize(merged);
   }
@@ -415,31 +425,34 @@
     const material = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
     return window.crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt, iterations: iterations, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt','decrypt']);
   }
-  function encryptedObject(value) { if (typeof value === 'string') { try { value = JSON.parse(value); } catch (_) { return null; } } return isPlainObject(value) && value.format === 'finance-tracker-encrypted' ? value : null; }
+  function encryptedObject(value) { if (typeof value === 'string') { try { value = JSON.parse(value); } catch (_) { return null; } } return isPlainObject(value) && (value.format === 'finance-tracker-encrypted-v1' || value.format === 'finance-tracker-encrypted') ? value : null; }
   async function parseBackupText(input, password) {
     const parsed = typeof input === 'string' ? JSON.parse(input) : input;
     const encrypted = encryptedObject(parsed);
     if (!encrypted) return parsed;
-    if (!password) throw new Error('A password is required for this encrypted backup.');
+    if (!password) { const error = new Error('A password is required for this encrypted backup.'); error.code = 'ENCRYPTED'; throw error; }
     const plainText = await decryptBackup(encrypted, password);
     return JSON.parse(plainText);
   }
   async function encryptBackup(value, password) {
     if (!hasCrypto()) throw new Error('Encryption is unavailable in this browser.');
     if (!password) throw new Error('Enter a password to encrypt the backup.');
-    const iterations = 210000, salt = window.crypto.getRandomValues(new Uint8Array(16)), iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const iterations = 250000, salt = window.crypto.getRandomValues(new Uint8Array(16)), iv = window.crypto.getRandomValues(new Uint8Array(12));
     const key = await deriveKey(String(password), salt, iterations), plain = typeof value === 'string' ? value : JSON.stringify(value);
     const cipher = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(plain));
-    return JSON.stringify({ format: 'finance-tracker-encrypted', version: 1, algorithm: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations: iterations, salt: bytesToBase64(salt), iv: bytesToBase64(iv), ciphertext: bytesToBase64(cipher) });
+    return JSON.stringify({ format: 'finance-tracker-encrypted-v1', kdf: 'PBKDF2-SHA256', iterations: iterations, salt: bytesToBase64(salt), iv: bytesToBase64(iv), data: bytesToBase64(cipher) });
   }
   async function decryptBackup(value, password) {
     if (!hasCrypto()) throw new Error('Decryption is unavailable in this browser.');
-    if (!password) throw new Error('Enter the backup password.');
+    if (!password) { const error = new Error('A password is required for this encrypted backup.'); error.code = 'ENCRYPTED'; throw error; }
     const encrypted = encryptedObject(value); if (!encrypted) throw new Error('This is not an encrypted Finance Tracker backup.');
-    const iterations = Math.max(100000, Math.min(1000000, Number(encrypted.iterations) || 210000));
-    const key = await deriveKey(String(password), base64ToBytes(encrypted.salt), iterations);
-    const plain = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(encrypted.iv) }, key, base64ToBytes(encrypted.ciphertext));
-    return new TextDecoder().decode(plain);
+    try {
+      const iterations = Math.max(100000, Math.min(1000000, Number(encrypted.iterations) || 250000));
+      const key = await deriveKey(String(password), base64ToBytes(encrypted.salt), iterations);
+      const cipher = encrypted.data || encrypted.ciphertext;
+      const plain = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(encrypted.iv) }, key, base64ToBytes(cipher));
+      return new TextDecoder().decode(plain);
+    } catch (_) { throw new Error('Wrong password, or the file is damaged.'); }
   }
 
   let startupPromise;
@@ -542,8 +555,11 @@
     },
     applyBackup: async function (backup, options) {
       options = options || {}; const raw = isPlainObject(backup) && (backup.state || backup.data) ? backup.state || backup.data : backup, report = {};
-      let normalized = normalize(raw, report); if (options.merge) normalized = mergeState(state, normalized);
-      lastDropped = report; clearHistory(); storage.commit(function () { return normalized; }, { noUndo: true }); await writeQueue; return state;
+      let normalized = normalize(raw, report); if (options.merge || options.mode === 'merge') normalized = mergeState(state, normalized);
+      lastDropped = report;
+      const dropped = Object.keys(report).filter(function (key) { return report[key] > 0; }).map(function (key) { return report[key] + ' ' + key; });
+      if (dropped.length) toast('Imported, but skipped invalid records: ' + dropped.join(', '), 'error');
+      storage.commit(function () { return normalized; }); await writeQueue; return state;
     },
     mergeState: mergeState,
     hasCrypto: hasCrypto,
