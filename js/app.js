@@ -80,7 +80,7 @@
   function setMenu(open) { body.classList.toggle('menu-open', open); body.classList.toggle('menu-collapsed', !open && !isMobile()); document.getElementById('menu-toggle').setAttribute('aria-expanded', String(open)); document.getElementById('menu-toggle').setAttribute('aria-label', open ? 'Close menu' : 'Open menu'); }
   function closeMenu() { setMenu(false); }
   function initMenu() { const collapsed = readPreference('ft-menu-collapsed') === 'true'; setMenu(!isMobile() && !collapsed); }
-  document.getElementById('menu-toggle').addEventListener('click', function () { const open = !body.classList.contains('menu-open') && !body.classList.contains('menu-collapsed'); setMenu(!open); if (!isMobile()) writePreference('ft-menu-collapsed', String(open)); });
+  document.getElementById('menu-toggle').addEventListener('click', function () { const open = isMobile() ? body.classList.contains('menu-open') : !body.classList.contains('menu-collapsed'); setMenu(!open); if (!isMobile()) writePreference('ft-menu-collapsed', String(open)); });
   document.getElementById('menu-backdrop').addEventListener('click', closeMenu);
   menu.addEventListener('click', function (event) { if (event.target.closest('a')) closeMenu(); });
   document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeMenu(); });
