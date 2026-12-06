@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script>
 <script>
 (function () {
   'use strict';
@@ -154,7 +154,10 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('account helpers adjust balances and block overdrafts',function(){const s={accounts:[{id:'a',name:'Bank',balance:100}],cards:[{id:'c',name:'Card',outstanding:80}]};FT.Accounts.adjust(s,'a',-20);eq(s.accounts[0].balance,80);FT.Accounts.adjust(s,'c',25);eq(s.cards[0].outstanding,55);eq(FT.Accounts.targetName(s,'c'),'Card');eq(FT.Accounts.total(s),80);let blocked=false;try{FT.Accounts.adjust(s,'a',-500);}catch(_){blocked=true;}ok(blocked);});
+  test('credit card minimum due and paid-this-month helpers',function(){const c={outstanding:10000,payments:[]};eq(FT.Cards.minDue(c),500);ok(!FT.Cards.paidThisMonth(c));c.payments.push({date:new Date().toISOString().slice(0,10),amount:500});ok(FT.Cards.paidThisMonth(c));});
+  test('bank account and credit card routes render',function(){FT.App.navigate('bank-accounts');ok(document.getElementById('view-root').textContent.includes('Total balance'));FT.App.navigate('credit-cards');ok(document.getElementById('view-root').textContent.includes('Credit Cards'));});
   testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
     const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');
     FT.App.navigate('data'); ['Profiles','Backup and restore','Automatic backup','Passcode lock','Storage','Charts','Offline mode','Reset'].forEach(function(label){ok(root.textContent.includes(label),'missing '+label+' panel');});
