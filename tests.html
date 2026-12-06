@@ -2,12 +2,24 @@
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Finance Tracker tests</title><style>body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}section{padding:1rem;border:1px solid #ccd;margin:.7rem 0;border-radius:.5rem}.pass{color:#176b3b}.fail{color:#a22}#summary{font-weight:700}</style></head>
 <body><h1>Finance Tracker self-tests</h1><p id="summary" aria-live="polite">Running tests…</p><div id="results"></div>
-<script src="js/storage.js"></script><script src="js/app.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script>
 <script>
 (function () {
   'use strict';
-  let passed = 0, failed = 0;
+  let passed = 0, failed = 0, unexpectedErrors = [];
   const results = document.getElementById('results'), summary = document.getElementById('summary');
+  function updateSummary() { summary.textContent = unexpectedErrors.length ? failed + ' test(s) failed; ' + passed + ' passed; unexpected error: ' + unexpectedErrors[unexpectedErrors.length - 1] : failed ? failed + ' test(s) failed; ' + passed + ' passed' : 'All ' + passed + ' tests passed'; }
+  if (/jsdom/i.test(navigator.userAgent)) {
+    let operations = [];
+    const proto = HTMLCanvasElement.prototype;
+    proto.getContext = function () {
+      const ctx = { fillStyle:'', strokeStyle:'', lineWidth:1, font:'', textAlign:'', textBaseline:'', lineJoin:'', lineCap:'',
+        setTransform:function () {}, clearRect:function () {}, fillRect:function () { operations.push(this.fillStyle); }, fillText:function (text) { operations.push(String(text),this.fillStyle); },
+        beginPath:function () {}, moveTo:function () {}, lineTo:function () {}, arc:function () {}, closePath:function () {}, fill:function () { operations.push(this.fillStyle); }, stroke:function () { operations.push(this.strokeStyle); } };
+      return ctx;
+    };
+    proto.toDataURL = function () { return 'data:image/mock,' + operations.join('|'); };
+  }
   window.ok = function (value, message) { if (!value) throw new Error(message || 'expected truthy value'); };
   window.eq = function (actual, expected, message) { if (actual !== expected) throw new Error((message || 'values differ') + ': expected ' + expected + ', got ' + actual); };
   window.near = function (actual, expected, epsilon) { if (Math.abs(actual - expected) > (epsilon || 1e-9)) throw new Error('values are not near'); };
@@ -15,13 +27,75 @@
     const section = document.createElement('section'); section.textContent = name;
     try { callback(); passed++; section.className = 'pass'; section.append(' — passed'); }
     catch (error) { failed++; section.className = 'fail'; section.append(' — ' + (error.message || String(error))); }
-    results.appendChild(section); summary.textContent = failed ? failed + ' test(s) failed; ' + passed + ' passed' : 'All ' + passed + ' tests passed';
+    results.appendChild(section); updateSummary();
   };
-  window.addEventListener('error', function (event) { failed++; summary.textContent = failed + ' test(s) failed; unexpected error: ' + (event.message || 'unknown error'); });
+  window.addEventListener('error', function (event) { failed++; unexpectedErrors.push(event.message || 'unknown error'); updateSummary(); });
   test('fmt formats Indian rupees without decimals', function () { eq(FT.ui.fmt(1234567), '₹12,34,567'); eq(FT.ui.fmt(Infinity), '₹0'); });
   test('pct formats requested precision', function () { eq(FT.ui.pct(12.345, 1), '12.3%'); eq(FT.ui.pct(NaN), '0%'); });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
   test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  function makeCanvas() { const canvas = document.createElement('canvas'); canvas.dataset.height = '240'; document.body.appendChild(canvas); return canvas; }
+  test('all canvas chart types render sample data', function () {
+    const labels = ['Jan','Feb','Mar'], series = [{name:'Income',values:[12,18,15]},{name:'Expenses',values:[8,11,9]}];
+    const cases = [
+      function (c) { return FT.Charts.pie(c,['Food','Home','Other'],[5,3,2]); },
+      function (c) { return FT.Charts.groupedBar(c,labels,series); },
+      function (c) { return FT.Charts.bars(c,labels,[12,18,15]); },
+      function (c) { return FT.Charts.line(c,labels,[12,18,15]); },
+      function (c) { return FT.Charts.multiLine(c,labels,series); },
+      function (c) { return FT.Charts.gantt(c,[{name:'Loan A',start:0,end:8},{name:'Loan B',start:3,end:12}]); }
+    ];
+    cases.forEach(function (draw) { const canvas = makeCanvas(); draw(canvas); eq(canvas.dataset.chartEmpty,'false'); eq(canvas.style.height,'240px'); });
+    FT.Charts.destroyAll(); document.querySelectorAll('canvas').forEach(function (canvas) { canvas.remove(); });
+  });
+  test('all chart types show an empty state for empty data', function () {
+    const cases = [
+      function (c) { return FT.Charts.pie(c,[],[]); },
+      function (c) { return FT.Charts.groupedBar(c,[],[]); },
+      function (c) { return FT.Charts.bars(c,[],[]); },
+      function (c) { return FT.Charts.line(c,[],[]); },
+      function (c) { return FT.Charts.multiLine(c,[],[]); },
+      function (c) { return FT.Charts.gantt(c,[]); }
+    ];
+    cases.forEach(function (draw) { const canvas = makeCanvas(); draw(canvas); eq(canvas.dataset.chartEmpty,'true'); eq(canvas.dataset.chartMessage,'No data available'); eq(canvas.getAttribute('aria-label'),'Chart. No data available.'); });
+    FT.Charts.destroyAll(); document.querySelectorAll('canvas').forEach(function (canvas) { canvas.remove(); });
+  });
+  test('convenience wrappers route to their chart types', function () {
+    const canvas = makeCanvas();
+    FT.Charts.debtBreakdown(canvas,[{name:'Home',value:4}]); eq(canvas.dataset.chartEmpty,'false');
+    FT.Charts.assetAllocation(canvas,{labels:['Cash'],values:[2]}); eq(canvas.dataset.chartEmpty,'false');
+    FT.Charts.netWorthGrowth(canvas,['Jan','Feb'],[1,2]); eq(canvas.dataset.chartEmpty,'false');
+    FT.Charts.cashFlow(canvas,['Jan'],[{name:'In',values:[3]}]); eq(canvas.dataset.chartEmpty,'false');
+    FT.Charts.payoffTimeline(canvas,[{name:'Loan',start:0,end:4}]); eq(canvas.dataset.chartEmpty,'false');
+    FT.Charts.destroyAll(); canvas.remove();
+  });
+  test('niceScale makes useful ticks over small and large ranges', function () {
+    const small = FT.Charts.niceScale(1.2,4.8), large = FT.Charts.niceScale(100000,9000000);
+    ok(small.ticks.length >= 3 && small.ticks.length <= 10); ok(small.min <= 1.2 && small.max >= 4.8); ok(large.step > 0 && large.ticks.length >= 3); ok(FT.Charts.shortNumber(2500000).includes('L'));
+  });
+  test('charts redraw at the resized canvas width', function () {
+    const canvas = makeCanvas(), ratio = Math.max(1,Math.min(3,window.devicePixelRatio || 1));
+    let width = 360; canvas.getBoundingClientRect = function () { return {width:width,height:240}; };
+    FT.Charts.bars(canvas,['A','B'],[1,2]); eq(canvas.width,Math.round(width*ratio));
+    width = 480; window.dispatchEvent(new Event('resize')); eq(canvas.width,Math.round(width*ratio));
+    FT.Charts.destroyAll(); canvas.remove();
+  });
+  test('chart colors follow the selected theme', function () {
+    const canvas = makeCanvas(); document.documentElement.dataset.theme = 'light'; FT.Charts.pie(canvas,['A','B'],[1,1]); const light = canvas.toDataURL();
+    document.documentElement.dataset.theme = 'dark'; FT.Charts.pie(canvas,['A','B'],[1,1]); const dark = canvas.toDataURL();
+    ok(light !== dark,'theme palette should alter chart pixels'); document.documentElement.dataset.theme = FT.Storage.getTheme(); FT.Charts.destroyAll(); canvas.remove();
+  });
+  test('destroyAll is safe repeatedly and Chart.js is optional', function () {
+    FT.Charts.destroyAll(); FT.Charts.destroyAll(); eq(FT.Charts.getEngine(),'canvas');
+    if (!window.Chart) { let threw = false; try { FT.Charts.setEngine('chartjs'); } catch (_) { threw = true; } ok(threw); }
+    else {
+      FT.Charts.setEngine('chartjs'); const labels = ['A','B'], c = makeCanvas();
+      FT.Charts.pie(c,labels,[2,1]); FT.Charts.groupedBar(c,labels,[{name:'X',values:[2,3]}]); FT.Charts.bars(c,labels,[2,3]);
+      FT.Charts.line(c,labels,[2,3]); FT.Charts.multiLine(c,labels,[{name:'X',values:[2,3]}]); FT.Charts.gantt(c,[{name:'X',start:0,end:3}]);
+      FT.Charts.destroyAll(); c.remove();
+    }
+    FT.Charts.setEngine('canvas');
+  });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
 </script></body></html>
