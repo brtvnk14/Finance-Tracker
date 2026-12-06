@@ -58,6 +58,7 @@
       const id = (location.hash || '#dashboard').slice(1), view = views.get(id) || views.get('dashboard');
       if (!views.has(id)) history.replaceState(null, '', '#dashboard');
       const root = document.getElementById('view-root'), y = window.scrollY;
+      if (FT.Charts && typeof FT.Charts.destroyAll === 'function') FT.Charts.destroyAll();
       try { view.render(root); } catch (error) { root.innerHTML = '<section class="panel error-panel"><h1>Unable to display this view</h1><p>' + esc(error.message || error) + '</p></section>'; }
       document.querySelectorAll('[data-view-link]').forEach(function (link) { if (link.dataset.viewLink === view.id) link.setAttribute('aria-current','page'); else link.removeAttribute('aria-current'); });
       document.title = view.label + ' · Finance Tracker';
