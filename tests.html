@@ -96,6 +96,45 @@
     }
     FT.Charts.setEngine('canvas');
   });
+  test('sample data has expected records and normalizes without drops', function () {
+    const sample = FT.Storage.getSampleData(), report = {}, normalized = FT.Storage.normalize(sample,report);
+    eq(normalized.salary,136043); eq(normalized.accounts.length,2); eq(normalized.cards.length,1); eq(normalized.goals.length,1);
+    eq(normalized.loans.length,3); eq(normalized.budget.length,7); eq(normalized.investments.length,9); eq(normalized.snapshots.length,5);
+    eq(JSON.stringify(report),'{}'); eq(JSON.stringify(FT.Storage.normalize(normalized)),JSON.stringify(normalized));
+  });
+  test('normalize rejects non-plain data and requires a loans array', function () {
+    [null,[],new Date()].forEach(function (value) { let threw = false; try { FT.Storage.normalize(value); } catch (_) { threw = true; } ok(threw); });
+    let missingLoans = false; try { FT.Storage.normalize({accounts:[]}); } catch (_) { missingLoans = true; } ok(missingLoans);
+  });
+  test('normalize migrates legacy savingsAccount into an account', function () {
+    const data = FT.Storage.normalize({loans:[],savingsAccount:'18000'});
+    eq(data.accounts.length,1); eq(data.accounts[0].balance,18000); eq(data.accounts[0].type,'savings');
+  });
+  test('drop report counts invalid top-level and nested records', function () {
+    const report = {};
+    FT.Storage.normalize({loans:[{name:'Loan',prepayments:[{date:'2025-02-31',amount:10},{date:'2025-02-01',amount:5}],payments:[{}],rateChanges:[{from:'bad',rate:2,mode:'tenure'}]}],accounts:[null],expenses:[{date:'2025-02-01',amount:-1}]},report);
+    eq(report.accounts,1); eq(report.expenses,1); eq(report['loan prepayments'],1); eq(report['loan payments'],1); eq(report['loan rateChanges'],1);
+  });
+  test('settings stay as a deep copy through normalization', function () {
+    const source = {loans:[],settings:{livePrices:{ABC:123},ruleEdits:[{name:'keep'}]}}, normalized = FT.Storage.normalize(source);
+    ok(normalized.settings !== source.settings); ok(normalized.settings.livePrices !== source.settings.livePrices); ok(normalized.settings.ruleEdits !== source.settings.ruleEdits);
+    normalized.settings.livePrices.ABC = 456; eq(source.settings.livePrices.ABC,123);
+    eq(JSON.stringify(FT.Storage.normalize(normalized).settings),JSON.stringify(normalized.settings));
+  });
+  test('commit undo and redo preserve normalized settings', function () {
+    const originalSettings = JSON.stringify(FT.Storage.state.settings), originalSalary = FT.Storage.state.salary;
+    FT.Storage.commit(function (draft) { draft.settings.keepAcrossUndo = {enabled:true}; });
+    FT.Storage.commit(function (draft) { draft.salary = 54321; });
+    ok(FT.Storage.canUndo()); FT.Storage.undo(); eq(FT.Storage.state.settings.keepAcrossUndo.enabled,true);
+    FT.Storage.redo(); eq(FT.Storage.state.salary,54321); eq(FT.Storage.state.settings.keepAcrossUndo.enabled,true);
+    FT.Storage.undo(); FT.Storage.undo(); eq(JSON.stringify(FT.Storage.state.settings),originalSettings); eq(FT.Storage.state.salary,originalSalary);
+    ok(Number.isFinite(Date.parse(FT.Storage.state.updatedAt)));
+  });
+  test('investment numbers and dates are cleaned', function () {
+    const data = FT.Storage.normalize({loans:[],investments:[{name:'Fund',quantity:-3,currentPrice:'bad',invested:'250',since:'2026-02-31',navDate:'not-a-date',schemeCode:'AB12-34'}]});
+    eq(data.investments.length,1); eq(data.investments[0].quantity,0); eq(data.investments[0].currentPrice,0); eq(data.investments[0].invested,250);
+    eq(data.investments[0].since,''); eq(data.investments[0].navDate,''); eq(data.investments[0].schemeCode,'1234');
+  });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
 </script></body></html>
