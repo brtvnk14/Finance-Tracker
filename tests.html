@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script>
 <script>
 (function () {
   'use strict';
@@ -120,6 +120,19 @@
     try { window.setTimeout=function(fn){timers.push(fn);return timers.length;}; window.clearTimeout=function(){}; FT.Lock.setIdleTimeout(1); const firstTimer=timers.length; document.dispatchEvent(new Event('pointerdown')); ok(timers.length>firstTimer,'activity resets the idle timer'); timers[timers.length-1](); ok(document.body.classList.contains('is-locked'),'idle timeout locks the app'); FT.Lock.unlock(); ok(!document.body.classList.contains('is-locked')); }
     finally { window.setTimeout=originalSet; window.clearTimeout=originalClear; FT.Lock.setIdleTimeout(0); }
     FT.Lock.removePasscode('5678'); ok(!FT.Lock.hasPasscode()); await FT.Lock.gate();
+  });
+  testAsync('automatic folder backup writes, rotates, pauses on permission loss and disables', async function () {
+    const env=window.__ftTestEnv, files=new Map(),removed=[],handle={kind:'directory',permission:'granted',queryPermission:async function(){return this.permission;},requestPermission:async function(){return this.permission;},values:async function*(){for(const name of files.keys())yield{name:name,kind:'file'};},getFileHandle:async function(name){let item=files.get(name);if(!item){item={name:name,text:''};files.set(name,item);}return{createWritable:async function(){return{write:async function(value){item.text=String(value);},close:async function(){}};}};},removeEntry:async function(name){removed.push(name);files.delete(name);}};
+    const originalPicker=window.showDirectoryPicker;window.showDirectoryPicker=async function(){return handle;};
+    try {
+      eq(await FT.AutoBackup.choose(),'ready'); const prefix='finance-tracker-'+FT.Storage.profileId+'-auto-';
+      let names=Array.from(files.keys());eq(names.length,1);ok(names[0].startsWith(prefix));ok(names[0].endsWith('.json'));const first=files.get(names[0]).text;
+      await FT.AutoBackup.runNow();eq(files.get(names[0]).text,first,'same-day run overwrites the existing backup');
+      const today=names[0].slice(prefix.length,prefix.length+10);for(let i=1;i<=8;i++){const day=String(31-i).padStart(2,'0');files.set(prefix+'2020-01-'+day+'.json',{name:prefix+'2020-01-'+day+'.json'});}files.set('notes.txt',{name:'notes.txt'});
+      await FT.AutoBackup.disable();await FT.AutoBackup.choose();names=Array.from(files.keys());eq(names.filter(function(name){return name.startsWith(prefix)&&name.endsWith('.json');}).length,7,'rotation keeps seven newest dated backups');ok(files.has('notes.txt'),'unrelated files are untouched');ok(removed.length>=2);
+      handle.permission='prompt';eq(await FT.AutoBackup.runNow(),false);eq(FT.AutoBackup.status,'prompt','lost access pauses writes');
+      await FT.AutoBackup.disable();eq(FT.AutoBackup.status,'off');ok(!env.databases.has('financeTracker.autobackup')||env.databases.get('financeTracker.autobackup').stores.get('handles').has('backup-folder')===false,'disable forgets saved folder handle');
+    } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
   test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
@@ -288,6 +301,7 @@
     reload.frame.remove();
     fallbackStorage.commit(function (draft) { draft.salary=999; }); const erase=fallbackStorage.eraseEverything(); await erase;
     ok(!fallbackEnv.databases.has('financeTracker'),'erase waits for queued saves and deletes IndexedDB');
+    ok(!fallbackEnv.databases.has('financeTracker.autobackup'),'erase also deletes the automatic backup folder database');
     ok(!Array.from(fallbackEnv.local.keys()).some(function (localKey) { return localKey.indexOf('financeTracker.')===0; }),'erase removes all financeTracker localStorage keys');
     fallbackRealm.frame.remove();
 
