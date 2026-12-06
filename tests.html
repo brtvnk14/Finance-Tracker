@@ -243,7 +243,7 @@
     store.commit(function (draft) { draft.salary=777; }); await store.saveData();
     await store.switchProfile('default'); eq(store.state.salary,136043);
     await store.switchProfile(work.id); eq(store.state.salary,777);
-    const backup=JSON.parse(store.backupData()); backup.state.salary=779; await store.applyBackup(backup); eq(store.state.salary,779); ok(!store.canUndo());
+    const backup=JSON.parse(store.backupData()); backup.state.salary=779; await store.applyBackup(backup); eq(store.state.salary,779); ok(store.canUndo(),'backup restore is undoable');
     store.markBackup(work.id); eq(store.backupAgeDays(work.id),0); ok(/^finance-tracker-.*-backup-\d{4}-\d{2}-\d{2}\.json$/.test(store.backupFileName('.json','backup')));
     eq(store.renameProfile(work.id,'Work renamed').name,'Work renamed');
     ok(await store.deleteProfile(work.id)); eq(store.profileId,'default'); ok(!profileEnv.local.has('financeTracker.lastBackup.'+work.id)); ok(!profileEnv.local.has('financeTracker.firstSeen.'+work.id));
@@ -288,6 +288,26 @@
     ok(!second.storage.canUndo(),'remote update clears the receiving tab undo history');
     ok(syncEnv.toasts.some(function(item){return item.message==='Updated with changes made in another tab.';}),'remote update displays the sync toast');
     first.frame.remove(); second.frame.remove();
+  });
+  testAsync('plain and encrypted backup restore, merge rules, dropped records and undo', async function () {
+    const env=__ftNewFakeStore(), realm=await storageRealm(env), store=realm.storage;
+    const plain=store.backupData(); await store.restoreData(plain); ok(store.state.accounts.length>0,'plain active-profile backup round-trips');
+    const current={loans:[],salary:5000,accounts:[{id:'same',name:'Current'}],budget:[{id:'b1',name:'Rent',type:'expense'}],expenses:[{id:'tx1',date:'2026-01-01',type:'expense',amount:10,accountId:'a',toId:'',category:'Food',note:'lunch'}],snapshots:[{date:'2026-01-31'}],settings:{clash:'current',keep:true},monthBudgets:{'2026-01':{Food:100,Current:200}},cards:[{id:'card-same',name:'Current card'}]};
+    const incoming={loans:[],salary:9000,accounts:[{id:'same',name:'Imported clash'},{id:'new',name:'Imported'}],budget:[{id:'b2',name:' rent ',type:'expense'},{id:'b3',name:'Rent',type:'saving'}],expenses:[{id:'tx2',date:'2026-01-01',type:'expense',amount:10,accountId:'a',toId:'',category:'Food',note:'lunch'},{id:'tx3',date:'2026-01-02',type:'income',amount:20,accountId:'a',category:'Pay'}],snapshots:[{date:'2026-01-15',netWorth:9},{date:'2026-02-28',netWorth:20}],settings:{clash:'imported',added:1},monthBudgets:{'2026-01':{Food:999,Imported:300},'2026-02':{Food:50}},cards:[{id:'card-new',name:'Imported card'}]};
+    store.clearHistory(); store.commit(function(){return current;},{noUndo:true});
+    const merged=store.mergeState(store.state,incoming);
+    eq(merged.salary,5000); eq(merged.accounts.find(function(x){return x.id==='same';}).name,'Current'); ok(merged.accounts.some(function(x){return x.id==='new';}));
+    eq(merged.budget.length,2,'same type/name budget rows deduplicate while other types remain'); eq(merged.expenses.length,2,'transactions deduplicate by fields');
+    eq(merged.snapshots.length,2,'snapshots deduplicate by month'); eq(merged.settings.clash,'current'); eq(merged.settings.added,1); eq(merged.monthBudgets['2026-01'].Food,100); eq(merged.monthBudgets['2026-01'].Imported,300); eq(merged.monthBudgets['2026-02'].Food,50);
+    await store.applyBackup({state:incoming},{mode:'merge'}); ok(store.state.accounts.some(function(x){return x.id==='new';}));
+    const before=store.state.salary, beforeAccounts=store.state.accounts.length; store.clearHistory(); await store.applyBackup({state:{loans:[],salary:42,settings:{}}},{mode:'replace'}); eq(store.state.salary,42); ok(store.canUndo(),'replace restore has undo'); ok(store.undo()); eq(store.state.salary,before,'undo returns previous state'); eq(store.state.accounts.length,beforeAccounts);
+    await store.applyBackup({state:{loans:[],salary:1,expenses:[{date:'bad',amount:5},{date:'2026-02-01',amount:0}]}}); eq(store.lastDropped.expenses,2); ok(env.toasts.some(function(item){return item.message.indexOf('Imported, but skipped invalid records: 2 expenses')===0;}),'invalid records are reported in a toast');
+    if(location.hash!=='#nocrypto'&&store.hasCrypto()){
+      const encrypted=await store.backupEncrypted('correct horse'); const envelope=JSON.parse(encrypted); eq(envelope.format,'finance-tracker-encrypted-v1'); eq(envelope.kdf,'PBKDF2-SHA256'); eq(envelope.iterations,250000); eq(atob(envelope.salt).length,16); eq(atob(envelope.iv).length,12);
+      const parsed=await store.parseBackupText(encrypted,'correct horse'); ok(parsed.state); let wrong='';try{await store.parseBackupText(encrypted,'incorrect');}catch(error){wrong=error.message;}eq(wrong,'Wrong password, or the file is damaged.');
+      let missing=null;try{await store.parseBackupText(encrypted);}catch(error){missing=error;}ok(missing&&missing.code==='ENCRYPTED','missing password has ENCRYPTED code');
+    }
+    realm.frame.remove();
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
