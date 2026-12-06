@@ -14,6 +14,7 @@
   function readPreference(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
   function writePreference(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
   const quick = ['dashboard','bank-accounts','income-expenses','loans','budget'];
+  const overdueSnoozeKey='ft-backup-snooze-until';
   function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]); }); }
   const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0, minimumFractionDigits: 0 });
   FT.ui = {
@@ -67,6 +68,38 @@
       app._navigation = false;
     }
   };
+  function renderData(root) {
+    const storage=FT.Storage, profiles=storage.profiles(), active=storage.profileId;
+    const age=storage.backupAgeDays(), ageLabel=age==null?'No backup recorded':age+' day'+(age===1?'':'s')+' ago';
+    const auto=FT.AutoBackup, lock=FT.Lock;
+    const engine=readPreference('ft-chart-engine')||(FT.Charts&&FT.Charts.getEngine?FT.Charts.getEngine():'canvas');
+    const offline=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
+    root.innerHTML='<div class="data-grid">'+
+      '<section class="panel"><h1>Profiles</h1><ul id="data-profiles">'+profiles.map(function(p){return '<li><strong>'+esc(p.name)+'</strong> <span>'+esc(p.id)+'</span> <button class="button secondary" data-profile-switch="'+esc(p.id)+'" '+(p.id===active?'disabled':'')+'>Switch</button> <button class="button secondary" data-profile-rename="'+esc(p.id)+'">Rename</button> <button class="button secondary" data-profile-delete="'+esc(p.id)+'" '+(profiles.length<=1?'disabled':'')+'>Delete</button></li>';}).join('')+'</ul><button class="button primary" id="profile-new">+ New profile</button></section>'+
+      '<section class="panel"><h2>Backup and restore</h2><p>Last backup: <strong>'+esc(ageLabel)+'</strong></p><div class="button-row"><button class="button primary" id="backup-json">Download JSON backup</button><button class="button secondary" id="backup-encrypted">Download encrypted backup</button></div><form id="restore-form"><label>Backup file <input id="restore-file" type="file" accept="application/json,.json" required></label><label>Password (encrypted files) <input id="restore-password" type="password" autocomplete="current-password"></label><label>Restore mode <select id="restore-mode"><option value="replace">Replace current profile</option><option value="merge">Merge into current profile</option></select></label><button class="button secondary" type="submit">Restore backup</button><p id="restore-error" role="alert"></p></form></section>'+
+      '<section class="panel"><h2>Automatic backup</h2><p>Status: <strong id="auto-status">'+esc(auto?auto.status:'Unavailable')+'</strong></p><div class="button-row"><button class="button secondary" id="auto-choose">Choose backup folder</button><button class="button secondary" id="auto-allow">Allow access</button><button class="button secondary" id="auto-run">Back up now</button><button class="button secondary" id="auto-disable">Turn off</button></div></section>'+
+      '<section class="panel"><h2>Statement reminder</h2><p>Statement reminders will be available in Part 7.</p></section><section class="panel"><h2>Category mapping</h2><p>Category mapping will be available in Part 7.</p></section><section class="panel"><h2>Tidy categories</h2><p>Category cleanup will be available in Part 7.</p></section>'+
+      '<section class="panel"><h2>Passcode lock</h2><p>A passcode is a privacy screen, not encryption.</p><div class="button-row"><button class="button secondary" id="passcode-set">'+(lock&&lock.hasPasscode()?'Change passcode':'Set passcode')+'</button><button class="button secondary" id="passcode-remove" '+(!lock||!lock.hasPasscode()?'disabled':'')+'>Remove passcode</button><label>Idle timeout <select id="data-lock-timeout"><option value="0">Never</option><option value="1">1 minute</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option></select></label></div></section>'+
+      '<section class="panel"><h2>Storage</h2><p>Backend: <strong>'+esc(storage.backend)+'</strong></p><p>Persistent storage: <strong>'+(storage.persistent?'Available':'Unavailable; changes last for this session')+'</strong></p></section>'+
+      '<section class="panel"><h2>Charts</h2><label>Chart engine <select id="chart-engine"><option value="canvas">Built-in canvas</option><option value="chartjs">Chart.js</option></select></label><p>Chart.js is optional and must be installed locally.</p></section>'+
+      '<section class="panel"><h2>Offline mode</h2><p>'+(offline?'Service worker active':'Offline app shell status unavailable in this context')+'</p></section>'+
+      '<section class="panel"><h2>Reset</h2><div class="button-row"><button class="button secondary" id="reset-sample">Load sample data</button><button class="button secondary" id="reset-profile">Erase this profile\'s data</button><button class="button secondary" id="erase-everything">Erase everything</button></div></section></div>';
+    const engineSelect=root.querySelector('#chart-engine');engineSelect.value=engine;engineSelect.addEventListener('change',function(){try{FT.Charts.setEngine(engineSelect.value);writePreference('ft-chart-engine',engineSelect.value);}catch(error){FT.ui.toast(error.message,'error');engineSelect.value=engine;}});
+    const timeout=root.querySelector('#data-lock-timeout');timeout.value=String(lock?lock.getIdleTimeout():5);timeout.addEventListener('change',function(){if(lock)lock.setIdleTimeout(timeout.value);});
+    root.querySelector('#profile-new').addEventListener('click',function(){FT.ui.openForm({title:'New profile',fields:[{name:'name',label:'Profile name',type:'text',required:true}],onSubmit:function(v){storage.createProfile(v.name);app.render();}});});
+    root.querySelectorAll('[data-profile-switch]').forEach(function(b){b.addEventListener('click',async function(){await storage.switchProfile(b.dataset.profileSwitch);updateProfileSelect();app.render();});});
+    root.querySelectorAll('[data-profile-rename]').forEach(function(b){b.addEventListener('click',function(){const p=profiles.find(function(x){return x.id===b.dataset.profileRename;});FT.ui.openForm({title:'Rename profile',fields:[{name:'name',label:'Profile name',type:'text',required:true}],onSubmit:function(v){storage.renameProfile(p.id,v.name);app.render();}});});});
+    root.querySelectorAll('[data-profile-delete]').forEach(function(b){b.addEventListener('click',async function(){if(window.confirm('Delete this profile and its data?')){await storage.deleteProfile(b.dataset.profileDelete);updateProfileSelect();app.render();}});});
+    root.querySelector('#backup-json').addEventListener('click',function(){const file=storage.backupFileName('.json','backup');storage.download(file,storage.backupData());storage.markBackup();app.render();});
+    root.querySelector('#backup-encrypted').addEventListener('click',function(){FT.ui.openForm({title:'Encrypted backup',fields:[{name:'password',label:'Backup password',type:'password',required:true}],onSubmit:async function(v){try{const data=await storage.backupEncrypted(v.password);storage.download(storage.backupFileName('.json','encrypted'),data);storage.markBackup();app.render();}catch(error){FT.ui.toast(error.message,'error');}}});});
+    root.querySelector('#restore-form').addEventListener('submit',async function(event){event.preventDefault();const file=root.querySelector('#restore-file').files[0],pass=root.querySelector('#restore-password').value,err=root.querySelector('#restore-error');try{await storage.restoreData(file,pass,{mode:root.querySelector('#restore-mode').value});err.textContent='';app.render();}catch(error){err.textContent=error.code==='ENCRYPTED'?'Enter the password for this encrypted backup.':error.message;}});
+    [['auto-choose','choose'],['auto-allow','allowAccess'],['auto-run','runNow'],['auto-disable','disable']].forEach(function(pair){root.querySelector('#'+pair[0]).addEventListener('click',async function(){try{await auto[pair[1]]();app.render();}catch(error){FT.ui.toast(error.message,'error');}});});
+    root.querySelector('#passcode-set').addEventListener('click',function(){lock.configure();});root.querySelector('#passcode-remove').addEventListener('click',function(){lock.configure('remove');});
+    root.querySelector('#reset-sample').addEventListener('click',function(){if(window.confirm('Replace this profile with sample data?'))storage.resetToSample();});root.querySelector('#reset-profile').addEventListener('click',function(){if(window.confirm('Erase all data in this profile?'))storage.clearAll();});root.querySelector('#erase-everything').addEventListener('click',async function(){if(window.confirm('Erase all Finance Tracker data? This cannot be undone.')){await storage.eraseEverything();window.location.reload();}});
+  }
+  app.register({id:'data',label:'Data',render:renderData});
+  function updateProfileSelect(){const select=document.getElementById('profile-select');if(!select)return;const profiles=FT.Storage.profiles();select.innerHTML=profiles.map(function(p){return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>';}).join('');select.value=FT.Storage.profileId;select.hidden=profiles.length<2;}
+  function checkBackupReminder(){const host=document.getElementById('banner-area');if(!host)return;let age=FT.Storage.backupAgeDays();if(age==null){const seen=Date.parse(FT.Storage.firstSeen());age=Number.isFinite(seen)?Math.floor(Math.max(0,Date.now()-seen)/86400000):0;}const until=Number(readPreference(overdueSnoozeKey)||0);if(age<30||Date.now()<until){host.innerHTML='';return;}host.innerHTML='<section class="panel backup-reminder" role="status"><strong>It has been '+age+' days since your last backup.</strong> <button class="button primary" id="reminder-backup">Back up</button> <button class="button secondary" id="reminder-snooze">Remind me later</button></section>';host.querySelector('#reminder-backup').addEventListener('click',function(){FT.Storage.download(FT.Storage.backupFileName('.json','backup'),FT.Storage.backupData());FT.Storage.markBackup();checkBackupReminder();});host.querySelector('#reminder-snooze').addEventListener('click',function(){writePreference(overdueSnoozeKey,String(Date.now()+7*86400000));host.innerHTML='';});}
   groups.forEach(function (group) { group[1].forEach(function (entry) { app.register({ id: entry[0], label: entry[1], render: function (root) { root.innerHTML = '<section class="panel placeholder"><p class="eyebrow">' + esc(entry[1]) + '</p><h1>' + esc(entry[1]) + '</h1><p>Coming in a later part</p></section>'; } }); }); });
   function link(id, label) { return '<a href="#' + esc(id) + '" data-view-link="' + esc(id) + '">' + esc(label) + '</a>'; }
   function buildNavigation() {
@@ -86,6 +119,7 @@
   menu.addEventListener('click', function (event) { if (event.target.closest('a')) closeMenu(); });
   document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeMenu(); });
   document.getElementById('theme-toggle').addEventListener('click', function () { const next = FT.Storage.getTheme() === 'dark' ? 'light' : 'dark'; FT.Storage.setTheme(next); applyTheme(); app.render(); });
+  document.getElementById('profile-select').addEventListener('change',async function(event){try{await FT.Storage.switchProfile(event.target.value);app.render();}catch(error){FT.ui.toast(error.message,'error');updateProfileSelect();}});
   function applyTheme() { const theme = FT.Storage.getTheme(); document.documentElement.dataset.theme = theme; document.getElementById('theme-toggle').setAttribute('aria-label', 'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme'); }
   function updateHistoryButtons() { document.getElementById('undo-button').disabled = !FT.Storage.canUndo(); document.getElementById('redo-button').disabled = !FT.Storage.canRedo(); }
   document.getElementById('undo-button').addEventListener('click', function () { FT.Storage.undo(); });
@@ -98,9 +132,9 @@
   });
   let resizeTimer; window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { initMenu(); app.render(); }, 120); });
   window.addEventListener('hashchange', function () { app._navigation = true; app.render(); });
-  FT.Storage.subscribe(function () { updateHistoryButtons(); app.render(); });
+  FT.Storage.subscribe(function () { updateHistoryButtons(); updateProfileSelect(); checkBackupReminder(); app.render(); });
   let installPrompt = null;
   window.addEventListener('beforeinstallprompt', function (event) { event.preventDefault(); installPrompt = event; document.getElementById('install-button').hidden = false; });
   document.getElementById('install-button').addEventListener('click', async function () { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; this.hidden = true; });
-  buildNavigation(); applyTheme(); initMenu(); updateHistoryButtons(); app.render();
+  buildNavigation(); applyTheme(); initMenu(); updateHistoryButtons(); updateProfileSelect(); checkBackupReminder(); app.render();
 }());

@@ -135,7 +135,16 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
+    const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');
+    FT.App.navigate('data'); ['Profiles','Backup and restore','Automatic backup','Passcode lock','Storage','Charts','Offline mode','Reset'].forEach(function(label){ok(root.textContent.includes(label),'missing '+label+' panel');});
+    let downloaded=false;FT.Storage.download=function(){downloaded=true;return true;};root.querySelector('#backup-json').click();ok(downloaded,'backup button triggers download');
+    const created=FT.Storage.createProfile('Data Test');FT.Storage.renameProfile(created.id,'Data Test Renamed');await FT.Storage.switchProfile(created.id);eq(FT.Storage.profileId,created.id);await FT.Storage.switchProfile('default');ok(await FT.Storage.deleteProfile(created.id));
+    window.__ftTestEnv.local.set('financeTracker.lastBackup.default',new Date(Date.now()-31*86400000).toISOString());FT.App.render();ok(document.getElementById('banner-area').textContent.includes('days since your last backup'));
+    document.getElementById('reminder-snooze').click();eq(document.getElementById('banner-area').textContent,'','snooze hides the overdue banner');
+    FT.Storage.download=originalDownload;if(originalLast===undefined)window.__ftTestEnv.local.delete('financeTracker.lastBackup.default');else window.__ftTestEnv.local.set('financeTracker.lastBackup.default',originalLast);
+  });
   function makeCanvas() { const canvas = document.createElement('canvas'); canvas.dataset.height = '240'; document.body.appendChild(canvas); return canvas; }
   test('all canvas chart types render sample data', function () {
     const labels = ['Jan','Feb','Mar'], series = [{name:'Income',values:[12,18,15]},{name:'Expenses',values:[8,11,9]}];
