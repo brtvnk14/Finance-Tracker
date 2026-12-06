@@ -16,6 +16,9 @@
       <button class="button secondary" id="redo-button" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
       <label class="sr-only" for="profile-select">Profile</label><select id="profile-select" hidden aria-label="Profile"></select>
       <button class="button secondary" id="lock-button" type="button" hidden>Lock</button>
+      <button class="button secondary" id="passcode-change-button" type="button" hidden>Change passcode</button>
+      <button class="button secondary" id="passcode-remove-button" type="button" hidden>Remove passcode</button>
+      <label class="sr-only" for="lock-timeout">Lock after inactivity</label><select id="lock-timeout" aria-label="Lock after inactivity" hidden><option value="0">Never lock</option><option value="1">Lock after 1 minute</option><option value="5">Lock after 5 minutes</option><option value="10">Lock after 10 minutes</option><option value="30">Lock after 30 minutes</option></select>
       <button class="button secondary" id="install-button" type="button" hidden>Install app</button>
       <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch to dark theme" title="Toggle theme">◐</button>
     </div>
@@ -34,5 +37,6 @@
   <script src="js/storage.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/lock.js"></script>
 </body>
 </html>
