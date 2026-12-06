@@ -29,7 +29,9 @@
   }
   function isoMonth(value) { return typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value) ? value : ''; }
   function uid(prefix) {
-    const random = window.crypto && window.crypto.getRandomValues ? Array.from(window.crypto.getRandomValues(new Uint32Array(2)), function (n) { return n.toString(36); }).join('') : Math.random().toString(36).slice(2, 12);
+    let random;
+    try { random = window.crypto && window.crypto.getRandomValues ? Array.from(window.crypto.getRandomValues(new Uint32Array(2)), function (n) { return n.toString(36); }).join('') : ''; } catch (_) { random = ''; }
+    if (!random) random = Math.random().toString(36).slice(2, 12);
     return String(prefix || 'id') + '-' + Date.now().toString(36) + '-' + random;
   }
   function text(value, fallback, maxLength) {
@@ -179,33 +181,397 @@
     ]
   };
 
-  let state = normalize({ loans: [] });
-  const undoStack = [], redoStack = [], listeners = new Set();
-  let theme = 'light';
+  const BASE_KEY = 'financeTracker.data.v1', PROFILES_KEY = 'financeTracker.profiles', DB_NAME = 'financeTracker', STORE_NAME = 'kv', IDB_TIMEOUT = 6000;
+  const MAX_HISTORY = 30, MAX_HISTORY_BYTES = 30 * 1024 * 1024;
+  let state = normalize(sampleData), activeProfileId = 'default', backend = 'memory', dbPromise = null, db = null, savesBlocked = false;
+  let lastStamp = Date.parse(state.updatedAt) || 0, failureCount = 0, idbFailureCount = 0, lastDropped = {}, profilesCache = null, changeRevision = 0;
+  let writeQueue = Promise.resolve(), theme = 'light', channel = null;
+  const undoStack = [], redoStack = [], listeners = new Set(), memoryData = new Map(), memoryMeta = new Map(), deleteLocalAfterIdbWrite = new Set(), corruptPending = new Map();
   try { theme = localStorage.getItem('ft-theme') || ''; } catch (_) {}
   if (theme !== 'dark' && theme !== 'light') theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  function notify() { listeners.forEach(function (listener) { listener(state); }); }
   function clone(value) { return deepCopy(value); }
-  FT.Storage = {
+  function notify() { listeners.forEach(function (listener) { try { listener(state); } catch (error) { setTimeout(function () { throw error; }, 0); } }); }
+  function toast(message, type) { if (FT.ui && typeof FT.ui.toast === 'function') FT.ui.toast(message, type || 'ok'); }
+  function safeLocalGet(key) { try { return { available: true, value: localStorage.getItem(key) }; } catch (_) { return { available: false, value: null }; } }
+  function safeLocalSet(key, value) { try { localStorage.setItem(key, value); return true; } catch (_) { return false; } }
+  function safeLocalRemove(key) { try { localStorage.removeItem(key); return true; } catch (_) { return false; } }
+  function storageKey(profileId) { return profileId === 'default' ? BASE_KEY : BASE_KEY + '.p.' + profileId; }
+  function withTimeout(promise, label) {
+    let timer;
+    return Promise.race([promise, new Promise(function (_, reject) { timer = setTimeout(function () { reject(new Error(label + ' timed out')); }, IDB_TIMEOUT); })]).finally(function () { clearTimeout(timer); });
+  }
+  function openDatabase(name) {
+    if (name === DB_NAME && db) return Promise.resolve(db);
+    if (name === DB_NAME && dbPromise) return dbPromise;
+    const indexed = window.indexedDB;
+    if (!indexed) return Promise.reject(new Error('IndexedDB unavailable'));
+    let timedOut = false;
+    const requestPromise = new Promise(function (resolve, reject) {
+      let request;
+      try { request = indexed.open(name, 1); } catch (error) { reject(error); return; }
+      request.onupgradeneeded = function () { const opened = request.result; if (!opened.objectStoreNames.contains(STORE_NAME)) opened.createObjectStore(STORE_NAME); };
+      request.onsuccess = function () {
+        const opened = request.result;
+        if (timedOut) { opened.close(); return; }
+        opened.onversionchange = function () { opened.close(); if (name === DB_NAME) { db = null; dbPromise = null; } };
+        if (name === DB_NAME) db = opened;
+        resolve(opened);
+      };
+      request.onerror = function () { reject(request.error || new Error('IndexedDB open failed')); };
+      request.onblocked = function () { reject(new Error('IndexedDB open was blocked')); };
+    });
+    const pending = withTimeout(requestPromise, 'IndexedDB open').catch(function (error) { timedOut = true; if (name === DB_NAME) { db = null; dbPromise = null; } throw error; });
+    if (name === DB_NAME) dbPromise = pending;
+    return pending;
+  }
+  function idbOperation(mode, action) {
+    return openDatabase(DB_NAME).then(function (database) {
+      return new Promise(function (resolve, reject) {
+        let tx, result, finished = false;
+        try { tx = database.transaction(STORE_NAME, mode); action(tx.objectStore(STORE_NAME), function (value) { result = value; }); }
+        catch (error) { reject(error); return; }
+        const timer = setTimeout(function () { if (finished) return; finished = true; try { tx.abort(); } catch (_) {} reject(new Error('IndexedDB ' + mode + ' timed out')); }, IDB_TIMEOUT);
+        tx.oncomplete = function () { if (finished) return; finished = true; clearTimeout(timer); resolve(result); };
+        tx.onerror = tx.onabort = function () { if (finished) return; finished = true; clearTimeout(timer); reject(tx.error || new Error('IndexedDB ' + mode + ' failed')); };
+      });
+    });
+  }
+  function idbGet(key) {
+    return idbOperation('readonly', function (store, setResult) { const request = store.get(key); request.onsuccess = function () { setResult(request.result); }; request.onerror = function () { /* transaction error handler rejects the operation */ }; });
+  }
+  function idbPut(key, value) {
+    return idbOperation('readwrite', function (store) { const request = store.put(value, key); request.onerror = function () { try { request.transaction.abort(); } catch (_) {} }; });
+  }
+  function idbDelete(key) { return idbOperation('readwrite', function (store) { const request = store.delete(key); request.onerror = function () { try { request.transaction.abort(); } catch (_) {} }; }); }
+  function deleteDatabase(name) {
+    if (!window.indexedDB) return Promise.resolve();
+    return withTimeout(new Promise(function (resolve, reject) {
+      let request;
+      try { request = window.indexedDB.deleteDatabase(name); } catch (error) { reject(error); return; }
+      request.onsuccess = function () { resolve(); }; request.onerror = function () { reject(request.error || new Error('Database deletion failed')); };
+      request.onblocked = function () { /* keep waiting until the bounded timeout */ };
+    }), 'IndexedDB delete');
+  }
+  function parseStored(raw) {
+    if (raw == null) return { valid: false, missing: true };
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw, report = {};
+      const normalized = normalize(parsed, report);
+      return { valid: true, data: normalized, report: report };
+    } catch (error) { return { valid: false, corrupt: true, error: error }; }
+  }
+  async function readCopies(key, preserveCorrupt) {
+    let idbRaw = null, idbAvailable = false;
+    try { idbRaw = await idbGet(key); idbAvailable = true; backend = 'indexedDB'; } catch (_) { backend = 'localStorage'; }
+    const local = safeLocalGet(key), localRaw = local.value;
+    if (!idbAvailable && !local.available) backend = 'memory';
+    const candidates = [
+      { source: 'indexedDB', priority: 2, parsed: parseStored(idbRaw), raw: idbRaw, available: idbAvailable },
+      { source: 'localStorage', priority: 1, parsed: parseStored(localRaw), raw: localRaw, available: local.available },
+      { source: 'memory', priority: 0, parsed: parseStored(memoryData.get(key)), raw: memoryData.get(key), available: memoryData.has(key) }
+    ];
+    let foundCorrupt = false, preservedCorrupt = false, corruptNeedsBackup;
+    for (const candidate of candidates) {
+      if (candidate.available && candidate.parsed.corrupt) {
+        foundCorrupt = true;
+        if (preserveCorrupt && !preservedCorrupt) { const saved = await preserveCorruptValue(key, candidate.raw); if (!saved) corruptNeedsBackup = candidate.raw; preservedCorrupt = true; }
+      }
+    }
+    const valid = candidates.filter(function (candidate) { return candidate.available && candidate.parsed.valid; });
+    valid.sort(function (a, b) {
+      const difference = (Date.parse(a.parsed.data.updatedAt) || 0) - (Date.parse(b.parsed.data.updatedAt) || 0);
+      return difference || a.priority - b.priority;
+    });
+    return { winner: valid[valid.length - 1] || null, foundCorrupt: foundCorrupt, corruptNeedsBackup: corruptNeedsBackup, idbAvailable: idbAvailable, localRaw: localRaw, localAvailable: local.available };
+  }
+  async function preserveCorruptValue(key, raw) {
+    const backupKey = key + '.corrupt';
+    try { await idbPut(backupKey, raw); backend = 'indexedDB'; return true; } catch (_) {}
+    let value = typeof raw === 'string' ? raw : '';
+    if (typeof raw !== 'string') { try { value = JSON.stringify(raw); } catch (_) { value = String(raw); } }
+    if (safeLocalSet(backupKey, value)) { backend = 'localStorage'; return true; }
+    memoryData.set(backupKey, raw); return false;
+  }
+  function readProfiles() {
+    if (profilesCache) return profilesCache;
+    const stored = safeLocalGet(PROFILES_KEY);
+    if (stored.value) {
+      try {
+        const parsed = JSON.parse(stored.value);
+        if (Array.isArray(parsed)) profilesCache = parsed.filter(function (profile) { return isPlainObject(profile) && /^[a-zA-Z0-9_-]{1,80}$/.test(profile.id) && text(profile.name).trim(); }).map(function (profile) { return { id: profile.id, name: text(profile.name).slice(0, 80) }; });
+      } catch (_) {}
+    }
+    if (!profilesCache || !profilesCache.length) { profilesCache = [{ id: 'default', name: 'Personal' }]; storeProfiles(profilesCache); }
+    else if (!stored.value) storeProfiles(profilesCache);
+    return profilesCache;
+  }
+  function storeProfiles(list) {
+    profilesCache = list.map(function (profile) { return { id: profile.id, name: profile.name }; });
+    safeLocalSet(PROFILES_KEY, JSON.stringify(profilesCache));
+    return profilesCache;
+  }
+  function clearHistory() { undoStack.length = 0; redoStack.length = 0; }
+  function historySize(list) { return list.reduce(function (total, snapshot) { return total + snapshot.length * 2; }, 0); }
+  function pushHistory(list, data) {
+    let snapshot;
+    try { snapshot = JSON.stringify(data); } catch (_) { return; }
+    if (snapshot.length * 2 > MAX_HISTORY_BYTES) return;
+    list.push(snapshot);
+    while (list.length > MAX_HISTORY || historySize(list) > MAX_HISTORY_BYTES) list.shift();
+  }
+  function nextTimestamp() {
+    const previous = Date.parse(state.updatedAt) || 0;
+    lastStamp = Math.max(Date.now(), lastStamp + 1, previous + 1);
+    return new Date(lastStamp).toISOString();
+  }
+  function announce(key, updatedAt) { if (channel) { try { channel.postMessage({ key: key, updatedAt: updatedAt }); } catch (_) {} } }
+  async function waitForWrites() { let pending; do { pending = writeQueue; await pending; } while (pending !== writeQueue); }
+  function saveData() {
+    if (savesBlocked) return Promise.resolve(false);
+    state.updatedAt = nextTimestamp();
+    let snapshot;
+    try { snapshot = JSON.stringify(state); } catch (error) { toast('Could not save finance data.', 'error'); return Promise.resolve(false); }
+    const key = storageKey(activeProfileId), updatedAt = state.updatedAt;
+    const operation = writeQueue.then(async function () {
+      if (savesBlocked) return false;
+      if (corruptPending.has(key)) {
+        const preserved = await preserveCorruptValue(key, corruptPending.get(key));
+        if (!preserved) return false;
+        corruptPending.delete(key);
+      }
+      memoryData.set(key, snapshot);
+      try {
+        await idbPut(key, snapshot); backend = 'indexedDB'; failureCount = 0; idbFailureCount = 0;
+        if (deleteLocalAfterIdbWrite.has(key)) { safeLocalRemove(key); deleteLocalAfterIdbWrite.delete(key); }
+        announce(key, updatedAt); return true;
+      } catch (_) {
+        idbFailureCount++;
+        if (safeLocalSet(key, snapshot)) { backend = 'localStorage'; failureCount = 0; if (idbFailureCount === 2) toast('IndexedDB saves failed repeatedly. Data is being saved in localStorage.', 'error'); announce(key, updatedAt); return true; }
+        backend = 'memory'; failureCount++;
+        announce(key, updatedAt);
+        if (failureCount === 2) toast('Saving failed repeatedly. Your latest changes are only in memory.', 'error');
+        return false;
+      }
+    });
+    writeQueue = operation.catch(function () { return false; });
+    return writeQueue;
+  }
+  async function requestPersistentStorage() {
+    try { if (navigator.storage && typeof navigator.storage.persist === 'function') navigator.storage.persist().catch(function () {}); } catch (_) {}
+  }
+  async function loadProfile(profileId) {
+    const id = profileId || activeProfileId, revision = changeRevision;
+    const key = storageKey(id), copies = await readCopies(key, true);
+    if (id !== activeProfileId || revision !== changeRevision) return state;
+    if (copies.corruptNeedsBackup !== undefined) corruptPending.set(key, copies.corruptNeedsBackup);
+    lastDropped = {};
+    if (copies.winner) {
+      state = normalize(copies.winner.parsed.data, copies.winner.parsed.report);
+      lastDropped = copies.winner.parsed.report;
+      lastStamp = Math.max(lastStamp, Date.parse(state.updatedAt) || 0);
+      if (Object.keys(lastDropped).length) toast('Some invalid records were skipped while loading your data.', 'error');
+    } else {
+      state = normalize(id === 'default' ? clone(sampleData) : { loans: [], settings: {} });
+      lastStamp = Math.max(lastStamp, Date.parse(state.updatedAt) || 0);
+    }
+    if (copies.idbAvailable && copies.localRaw != null) deleteLocalAfterIdbWrite.add(key);
+    if (copies.foundCorrupt) toast(copies.corruptNeedsBackup === undefined ? 'Saved data was corrupt. A copy was preserved before starting fresh.' : 'Saved data is corrupt and could not be backed up. It was left untouched.', 'error');
+    clearHistory(); firstSeen(); notify();
+    if (!copies.winner) await saveData();
+    return state;
+  }
+  function persistRegistryFirstTime() {
+    const stored = safeLocalGet(PROFILES_KEY);
+    if (!stored.value) storeProfiles([{ id: 'default', name: 'Personal' }]);
+  }
+  function deepMerge(a, b) {
+    const output = isPlainObject(a) ? clone(a) : {};
+    if (!isPlainObject(b)) return output;
+    Object.keys(b).forEach(function (key) {
+      if (!safeKey(key)) return;
+      output[key] = isPlainObject(b[key]) && isPlainObject(output[key]) ? deepMerge(output[key], b[key]) : clone(b[key]);
+    });
+    return output;
+  }
+  function mergeState(current, incoming) {
+    const left = normalize(current), right = normalize(incoming), merged = clone(left);
+    Object.keys(right).forEach(function (key) {
+      if (Array.isArray(right[key])) {
+        const items = new Map();
+        (Array.isArray(left[key]) ? left[key] : []).forEach(function (item, index) { items.set(item.id || item.date || 'left-' + index, clone(item)); });
+        right[key].forEach(function (item, index) { items.set(item.id || item.date || 'right-' + index, clone(item)); });
+        merged[key] = Array.from(items.values());
+      } else if (key === 'settings' || key === 'targetAlloc' || key === 'tax' || key === 'retirement' || key === 'emergency' || key === 'monthBudgets') merged[key] = deepMerge(left[key], right[key]);
+      else if (key !== 'updatedAt') merged[key] = clone(right[key]);
+    });
+    merged.updatedAt = (Date.parse(left.updatedAt) > Date.parse(right.updatedAt) ? left.updatedAt : right.updatedAt);
+    return normalize(merged);
+  }
+  function backupEnvelope() { return { format: 'finance-tracker-backup', version: 1, profileId: activeProfileId, exportedAt: new Date().toISOString(), state: clone(state) }; }
+  function bytesToBase64(buffer) { let binary = ''; new Uint8Array(buffer).forEach(function (byte) { binary += String.fromCharCode(byte); }); return btoa(binary); }
+  function base64ToBytes(value) { const binary = atob(value); return Uint8Array.from(binary, function (character) { return character.charCodeAt(0); }); }
+  function hasCrypto() { return !!(window.crypto && window.crypto.subtle && window.crypto.getRandomValues && window.TextEncoder && window.TextDecoder && window.btoa && window.atob); }
+  async function deriveKey(password, salt, iterations) {
+    const material = await window.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+    return window.crypto.subtle.deriveKey({ name: 'PBKDF2', salt: salt, iterations: iterations, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt','decrypt']);
+  }
+  function encryptedObject(value) { if (typeof value === 'string') { try { value = JSON.parse(value); } catch (_) { return null; } } return isPlainObject(value) && value.format === 'finance-tracker-encrypted' ? value : null; }
+  async function parseBackupText(input, password) {
+    const parsed = typeof input === 'string' ? JSON.parse(input) : input;
+    const encrypted = encryptedObject(parsed);
+    if (!encrypted) return parsed;
+    if (!password) throw new Error('A password is required for this encrypted backup.');
+    const plainText = await decryptBackup(encrypted, password);
+    return JSON.parse(plainText);
+  }
+  async function encryptBackup(value, password) {
+    if (!hasCrypto()) throw new Error('Encryption is unavailable in this browser.');
+    if (!password) throw new Error('Enter a password to encrypt the backup.');
+    const iterations = 210000, salt = window.crypto.getRandomValues(new Uint8Array(16)), iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveKey(String(password), salt, iterations), plain = typeof value === 'string' ? value : JSON.stringify(value);
+    const cipher = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(plain));
+    return JSON.stringify({ format: 'finance-tracker-encrypted', version: 1, algorithm: 'AES-GCM', kdf: 'PBKDF2-SHA-256', iterations: iterations, salt: bytesToBase64(salt), iv: bytesToBase64(iv), ciphertext: bytesToBase64(cipher) });
+  }
+  async function decryptBackup(value, password) {
+    if (!hasCrypto()) throw new Error('Decryption is unavailable in this browser.');
+    if (!password) throw new Error('Enter the backup password.');
+    const encrypted = encryptedObject(value); if (!encrypted) throw new Error('This is not an encrypted Finance Tracker backup.');
+    const iterations = Math.max(100000, Math.min(1000000, Number(encrypted.iterations) || 210000));
+    const key = await deriveKey(String(password), base64ToBytes(encrypted.salt), iterations);
+    const plain = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv: base64ToBytes(encrypted.iv) }, key, base64ToBytes(encrypted.ciphertext));
+    return new TextDecoder().decode(plain);
+  }
+
+  let startupPromise;
+  persistRegistryFirstTime();
+  const registeredProfiles = readProfiles();
+  if (!registeredProfiles.some(function (profile) { return profile.id === 'default'; })) { activeProfileId = registeredProfiles[0].id; state = normalize({ loans: [], settings: {} }); }
+  try { if (typeof BroadcastChannel === 'function') { channel = new BroadcastChannel('financeTracker.sync'); channel.onmessage = function (event) { syncFromOtherTab(event.data).catch(function () {}); }; } } catch (_) {}
+  const storage = {
     get state() { return state; },
+    get backend() { return backend; },
+    get persistent() { return backend !== 'memory'; },
+    get lastDropped() { return clone(lastDropped); },
+    get profileId() { return activeProfileId; },
+    get ready() { return startupPromise || Promise.resolve(state); },
+    get SAMPLE() { return clone(sampleData); },
+    getSampleData: function () { return clone(sampleData); },
     normalize: normalize,
     isoDate: isoDate,
     uid: uid,
-    getSampleData: function () { return clone(sampleData); },
+    num: number,
+    profiles: function () { return readProfiles().map(clone); },
+    firstSeen: function (profileId) {
+      const id = profileId || activeProfileId, key = 'financeTracker.firstSeen.' + id, stored = safeLocalGet(key);
+      if (stored.value) return stored.value;
+      const value = memoryMeta.get(key) || new Date().toISOString(); memoryMeta.set(key, value); safeLocalSet(key, value); return value;
+    },
+    lastBackup: function (profileId) { const key = 'financeTracker.lastBackup.' + (profileId || activeProfileId); return safeLocalGet(key).value || memoryMeta.get(key) || ''; },
+    backupAgeDays: function (profileId) { const stamp = Date.parse(storage.lastBackup(profileId)); return Number.isFinite(stamp) ? Math.floor(Math.max(0, Date.now() - stamp) / 86400000) : null; },
+    markBackup: function (profileId) { const key = 'financeTracker.lastBackup.' + (profileId || activeProfileId), value = new Date().toISOString(); memoryMeta.set(key, value); safeLocalSet(key, value); return value; },
+    backupFileName: function (ext, kind) { let extension = text(ext, '.json'); if (extension && extension[0] !== '.') extension = '.' + extension; const cleanProfile = activeProfileId.replace(/[^a-zA-Z0-9_-]/g, '-'), cleanKind = text(kind, 'backup').replace(/[^a-zA-Z0-9_-]/g, '-'); return 'finance-tracker-' + cleanProfile + '-' + (cleanKind || 'backup') + '-' + new Date().toISOString().slice(0,10) + (extension || '.json'); },
     commit: function (mutator, options) {
       if (typeof mutator !== 'function') throw new TypeError('commit expects a mutator');
       const draft = clone(state), replacement = mutator(draft), candidate = replacement && isPlainObject(replacement) ? replacement : draft;
+      try { if (FT.NetWorth && typeof FT.NetWorth.upsertSnapshot === 'function') FT.NetWorth.upsertSnapshot(candidate); } catch (_) {}
+      try { if (FT.Recurring && typeof FT.Recurring.syncSips === 'function') FT.Recurring.syncSips(candidate); } catch (_) {}
       candidate.updatedAt = new Date().toISOString();
       const next = normalize(candidate);
-      if (!(options && options.noUndo)) { undoStack.push(clone(state)); redoStack.length = 0; }
-      state = next; notify(); return state;
+      if (!(options && options.noUndo)) { pushHistory(undoStack, state); redoStack.length = 0; }
+      else if (!(options && options.preserveRedo)) redoStack.length = 0;
+      state = next; changeRevision++; saveData(); notify(); return state;
     },
-    subscribe: function (listener) { if (typeof listener !== 'function') throw new TypeError('subscribe expects a function'); listeners.add(listener); return function () { listeners.delete(listener); }; },
+    saveData: saveData,
+    loadData: function () { return loadProfile(activeProfileId); },
+    loadProfile: loadProfile,
+    eraseEverything: async function () {
+      savesBlocked = true; await waitForWrites();
+      if (db) { try { db.close(); } catch (_) {} db = null; } dbPromise = null;
+      const removals = [deleteDatabase(DB_NAME), deleteDatabase('financeTracker.autobackup')]; await Promise.allSettled(removals);
+      try { for (let i = localStorage.length - 1; i >= 0; i--) { const key = localStorage.key(i); if (key && key.indexOf('financeTracker.') === 0) localStorage.removeItem(key); } } catch (_) {}
+      memoryData.clear(); memoryMeta.clear(); deleteLocalAfterIdbWrite.clear(); corruptPending.clear(); profilesCache = [{ id: 'default', name: 'Personal' }];
+      activeProfileId = 'default'; clearHistory(); state = normalize({ loans: [], settings: {} }); backend = 'memory'; changeRevision++; notify(); savesBlocked = false; return true;
+    },
+    switchProfile: async function (id) {
+      if (!readProfiles().some(function (profile) { return profile.id === id; })) throw new Error('Profile not found.');
+      await waitForWrites(); if (id === activeProfileId) return state;
+      activeProfileId = id; clearHistory(); return loadProfile(id);
+    },
+    createProfile: function (name) {
+      const cleanName = text(name).trim().slice(0,80); if (!cleanName) throw new Error('Enter a profile name.');
+      const list = readProfiles(), id = uid('profile').replace(/[^a-zA-Z0-9_-]/g, '-');
+      const profile = { id: id, name: cleanName }; storeProfiles(list.concat(profile)); storage.firstSeen(id); return clone(profile);
+    },
+    renameProfile: function (id, name) {
+      if (name === undefined) { name = id; id = activeProfileId; }
+      const cleanName = text(name).trim().slice(0,80); if (!cleanName) throw new Error('Enter a profile name.');
+      const list = readProfiles(), profile = list.find(function (item) { return item.id === id; }); if (!profile) throw new Error('Profile not found.');
+      profile.name = cleanName; storeProfiles(list); return clone(profile);
+    },
+    deleteProfile: async function (id) {
+      id = id || activeProfileId; const list = readProfiles(); if (!list.some(function (item) { return item.id === id; })) return false;
+      if (list.length <= 1) return false;
+      await waitForWrites();
+      const key = storageKey(id); memoryData.delete(key); memoryData.delete(key + '.corrupt');
+      corruptPending.delete(key);
+      try { await idbDelete(key); await idbDelete(key + '.corrupt'); } catch (_) {}
+      safeLocalRemove(key); safeLocalRemove(key + '.corrupt'); safeLocalRemove('financeTracker.lastBackup.' + id); safeLocalRemove('financeTracker.firstSeen.' + id);
+      memoryMeta.delete('financeTracker.lastBackup.' + id); memoryMeta.delete('financeTracker.firstSeen.' + id);
+      const remaining = list.filter(function (item) { return item.id !== id; }); storeProfiles(remaining);
+      if (id === activeProfileId) { activeProfileId = remaining[0].id; clearHistory(); await loadProfile(activeProfileId); }
+      return true;
+    },
+    download: function (filename, contents, mimeType) {
+      if (!document || !window.URL || !window.Blob) return false;
+      const blob = contents instanceof Blob ? contents : new Blob([typeof contents === 'string' ? contents : JSON.stringify(contents, null, 2)], { type: mimeType || 'application/json' });
+      const url = URL.createObjectURL(blob), anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.style.display = 'none'; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 1000); return true;
+    },
+    backupData: function () { return JSON.stringify(backupEnvelope(), null, 2); },
+    restoreData: async function (input, password, options) { const value = typeof Blob !== 'undefined' && input instanceof Blob ? await storage.readFileText(input) : input; const parsed = await parseBackupText(value, password); return storage.applyBackup(parsed, options); },
+    resetToSample: function () { clearHistory(); return storage.commit(function () { return clone(sampleData); }, { noUndo: true }); },
+    clearAll: function () { clearHistory(); return storage.commit(function () { return { loans: [], settings: {} }; }, { noUndo: true }); },
+    backupEncrypted: async function (password) { return encryptBackup(storage.backupData(), password); },
+    encryptBackup: encryptBackup,
+    decryptBackup: decryptBackup,
+    isEncryptedBackup: function (value) { return !!encryptedObject(value); },
+    parseBackupText: parseBackupText,
+    readFileText: function (file) {
+      if (!file) return Promise.reject(new Error('Choose a backup file.'));
+      if (typeof file.text === 'function') return file.text();
+      return new Promise(function (resolve, reject) { const reader = new FileReader(); reader.onload = function () { resolve(String(reader.result)); }; reader.onerror = function () { reject(reader.error || new Error('Could not read the file.')); }; reader.readAsText(file); });
+    },
+    applyBackup: async function (backup, options) {
+      options = options || {}; const raw = isPlainObject(backup) && (backup.state || backup.data) ? backup.state || backup.data : backup, report = {};
+      let normalized = normalize(raw, report); if (options.merge) normalized = mergeState(state, normalized);
+      lastDropped = report; clearHistory(); storage.commit(function () { return normalized; }, { noUndo: true }); await writeQueue; return state;
+    },
+    mergeState: mergeState,
+    hasCrypto: hasCrypto,
+    undo: function () { if (!undoStack.length) return false; pushHistory(redoStack, state); const previous = JSON.parse(undoStack.pop()); storage.commit(function () { return previous; }, { noUndo: true, preserveRedo: true }); return true; },
+    redo: function () { if (!redoStack.length) return false; pushHistory(undoStack, state); const next = JSON.parse(redoStack.pop()); storage.commit(function () { return next; }, { noUndo: true, preserveRedo: true }); return true; },
     canUndo: function () { return undoStack.length > 0; },
     canRedo: function () { return redoStack.length > 0; },
-    undo: function () { if (!undoStack.length) return false; redoStack.push(clone(state)); const previous = undoStack.pop(); FT.Storage.commit(function () { return previous; }, { noUndo: true }); return true; },
-    redo: function () { if (!redoStack.length) return false; undoStack.push(clone(state)); const next = redoStack.pop(); FT.Storage.commit(function () { return next; }, { noUndo: true }); return true; },
+    clearHistory: clearHistory,
+    subscribe: function (listener) { if (typeof listener !== 'function') throw new TypeError('subscribe expects a function'); listeners.add(listener); return function () { listeners.delete(listener); }; },
+    syncFromOtherTab: syncFromOtherTab,
     getTheme: function () { return theme; },
-    setTheme: function (value) { theme = value === 'dark' ? 'dark' : 'light'; try { localStorage.setItem('ft-theme', theme); } catch (_) {} return theme; }
+    setTheme: function (value) { theme = value === 'dark' ? 'dark' : 'light'; safeLocalSet('ft-theme', theme); return theme; }
   };
+  FT.Storage = storage;
+  function syncFromOtherTab(message) {
+    if (!message || message.key !== storageKey(activeProfileId)) return Promise.resolve(false);
+    return readCopies(message.key, true).then(function (copies) {
+      if (copies.corruptNeedsBackup !== undefined) corruptPending.set(message.key, copies.corruptNeedsBackup);
+      const winner = copies.winner;
+      if (!winner || (Date.parse(winner.parsed.data.updatedAt) || 0) <= (Date.parse(state.updatedAt) || 0)) return false;
+      state = normalize(winner.parsed.data, winner.parsed.report); lastDropped = winner.parsed.report; lastStamp = Math.max(lastStamp, Date.parse(state.updatedAt) || 0);
+      changeRevision++; clearHistory(); notify(); toast('Updated with changes made in another tab.', 'ok'); return true;
+    });
+  }
+  window.addEventListener('pagehide', function () { if (channel) { try { channel.close(); } catch (_) {} channel = null; } });
+  startupPromise = (async function () {
+    requestPersistentStorage();
+    try { await loadProfile(activeProfileId); } catch (_) { backend = 'memory'; toast('Storage could not be opened. Changes will stay in memory.', 'error'); }
+    return state;
+  }());
 }());
