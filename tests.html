@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script>
 <script>
 (function () {
   'use strict';
@@ -106,6 +106,17 @@
   window.addEventListener('error', function (event) { failed++; unexpectedErrors.push(event.message || 'unknown error'); updateSummary(); });
   test('fmt formats Indian rupees without decimals', function () { eq(FT.ui.fmt(1234567), '₹12,34,567'); eq(FT.ui.fmt(Infinity), '₹0'); });
   test('pct formats requested precision', function () { eq(FT.ui.pct(12.345, 1), '12.3%'); eq(FT.ui.pct(NaN), '0%'); });
+  test('loan schedule, prepayments, rate modes, totals and payoff simulation', function () {
+    const loan={id:'known',name:'Known loan',balance:100000,original:100000,rate:12,emi:8884.8788678,tenure:12,extraMonthly:0,prepayments:[],rateChanges:[]};
+    const plan=FT.Loans.schedule(loan);near(plan.rows[0].interest,1000,.01);near(plan.rows[0].principal,7884.88,.02);ok(plan.months<=12);ok(plan.totalInterest>0);
+    const never=FT.Loans.schedule(Object.assign({},loan,{emi:100,tenure:120}));ok(never.neverClears);
+    const pre=FT.Loans.schedule(Object.assign({},loan,{prepayments:[{date:new Date(new Date().getFullYear(),new Date().getMonth()+1,1).toISOString().slice(0,10),amount:20000}]}));ok(pre.totalInterest<plan.totalInterest);
+    const baseDate=new Date();baseDate.setDate(1);baseDate.setMonth(baseDate.getMonth()+1);const from=baseDate.toISOString().slice(0,10);
+    const emiMode=FT.Loans.schedule(Object.assign({},loan,{rateChanges:[{from:from,rate:15,mode:'emi',applied:false}]}));const tenureMode=FT.Loans.schedule(Object.assign({},loan,{rateChanges:[{from:from,rate:15,mode:'tenure',applied:false}]}));ok(emiMode.rows[0].emi===loan.emi);ok(emiMode.rows[1].emi>loan.emi);eq(tenureMode.rows[1].emi,loan.emi);
+    const totals=FT.Loans.totals([loan]);eq(totals.debt,100000);eq(totals.original,100000);eq(totals.debtFreePct,0);ok(FT.Loans.simulate([loan]).months>0);eq(typeof FT.Loans.monthLabel(1),'string');eq(FT.Loans.typeLabel('home'),'Home loan');
+    eq(FT.Budget.summary({budget:[],expenses:[]}).planned,0);
+  });
+  test('Loans view renders on sample and empty states', function () {FT.App.navigate('loans');ok(document.getElementById('view-root').textContent.includes('Total debt'));const canvas=document.getElementById('loan-pie');ok(canvas);});
   testAsync('passcode privacy lock hashes, verifies, changes, removes and idles safely', async function () {
     eq(FT.Lock.sha256('abc'),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
     eq(FT.Lock.sha256('a'.repeat(56)),'b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a');
@@ -135,7 +146,7 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
   testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
     const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');
     FT.App.navigate('data'); ['Profiles','Backup and restore','Automatic backup','Passcode lock','Storage','Charts','Offline mode','Reset'].forEach(function(label){ok(root.textContent.includes(label),'missing '+label+' panel');});
