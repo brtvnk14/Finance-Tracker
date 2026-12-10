@@ -35,7 +35,7 @@
         let input;
         if (field.type === 'select') { input = document.createElement('select'); (field.options || []).forEach(function (option) { const item = document.createElement('option'); item.value = option.value; item.textContent = option.label; input.appendChild(item); }); }
         else { input = document.createElement('input'); input.type = ['text','number','date','month','password'].includes(field.type) ? field.type : 'text'; ['min','max','step'].forEach(function (key) { if (field[key] != null) input.setAttribute(key, field[key]); }); }
-        input.id = id; input.name = field.name || id; input.required = !!field.required; label.appendChild(input);
+        input.id = id; input.name = field.name || id; input.required = !!field.required; if (field.value != null) input.value = field.value; label.appendChild(input);
         if (field.hint) { const hint = document.createElement('small'); hint.textContent = field.hint; label.appendChild(hint); }
         fields.appendChild(label);
       });
