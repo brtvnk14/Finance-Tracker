@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script>
 <script>
 (function () {
   'use strict';
@@ -408,6 +408,27 @@
     state.recurring[0].active=false;FT.Recurring.syncSips(state);eq(state.investments[0].sip,0,'paused linked rule contributes zero');
     state.recurring[0].active=true;state.recurring[0].freq='monthly';FT.Recurring.syncSips(state);eq(state.investments[0].sip,100);
     ok(FT.Recurring.markPosted(state,'fund',today));eq(state.recurring[0].count,1);ok(!FT.Recurring.markPosted(state,'fund','2035-01-01'));eq(state.recurring[0].count,1);
+  });
+  test('live NAV response parsing and trackable fund selection',function(){
+    const good=FT.LivePrices.parseNav({data:[{nav:'123.456',date:'09-12-2026'}]});near(good.nav,123.456);eq(good.date,'2026-12-09');
+    eq(FT.LivePrices.parseNav({data:[]}),null);eq(FT.LivePrices.parseNav({data:[{nav:'12',date:'31-02-2026'}]}),null);eq(FT.LivePrices.parseNav({data:[{nav:'bad',date:'09-12-2026'}]}),null);eq(FT.LivePrices.parseNav(null),null);
+    const list=FT.LivePrices.trackable({investments:[{id:'a',type:'mutual-fund',schemeCode:'12345',units:2},{id:'b',type:'mutual-fund',schemeCode:'bad',units:4},{id:'c',type:'mutual-fund',schemeCode:'67890',units:0},{id:'d',type:'stock',schemeCode:'54321',units:1}]});eq(list.length,1);eq(list[0].id,'a');
+  });
+  testAsync('live NAV search and refresh are explicit, opt-in and report per-fund failures',async function(){
+    const original=JSON.parse(JSON.stringify(FT.Storage.state)),state=FT.Storage.state,oldFetch=window.fetch;
+    try{
+      let calls=0;const mockSearch=async function(url){calls++;return{ok:true,json:async function(){return Array.from({length:45},function(_,i){return{schemeCode:String(i+1),schemeName:'Scheme '+i};});}};};
+      let shortError='';try{await FT.LivePrices.search('ab',mockSearch);}catch(error){shortError=error.message;}ok(shortError.indexOf('3 letters')>=0);eq(calls,0);
+      const found=await FT.LivePrices.search('fund',mockSearch);eq(found.length,40);eq(calls,1);
+      let networkMessage='';try{await FT.LivePrices.search('fund',async function(){throw new TypeError('Failed to fetch');});}catch(error){networkMessage=error.message;}ok(networkMessage.indexOf('offline, or the browser blocked')>=0);
+      FT.Storage.commit(function(d){d.settings.livePrices=false;d.investments=[{id:'nav-ok',type:'mutual-fund',name:'Works',schemeCode:'1001',units:2,value:8,navDate:''},{id:'nav-fail',type:'mutual-fund',name:'Fails',schemeCode:'2002',units:3,value:9,navDate:''}];},{noUndo:true});
+      let networkCalls=0;const fetchMock=async function(url){networkCalls++;return{ok:true,json:async function(){return{data:[{nav:'10.25',date:'10-12-2026'}]};}};};
+      const off=await FT.LivePrices.refresh(fetchMock);ok(off.refused);eq(networkCalls,0,'refresh while off makes no requests');
+      FT.Storage.commit(function(d){d.settings.livePrices=true;},{noUndo:true});
+      const result=await FT.LivePrices.refresh(async function(url){networkCalls++;if(url.indexOf('/2002/')>=0)throw new TypeError('Failed to fetch');return{ok:true,json:async function(){return{data:[{nav:'10.25',date:'10-12-2026'}]};}};});
+      eq(result.updated,1);eq(result.failures.length,1);ok(result.message.indexOf('Fails:')>=0);eq(FT.Storage.state.investments.find(function(x){return x.id==='nav-ok';}).value,20.5);eq(FT.Storage.state.investments.find(function(x){return x.id==='nav-ok';}).navDate,'2026-12-10');eq(FT.Storage.state.investments.find(function(x){return x.id==='nav-fail';}).value,9);eq(networkCalls,2);
+      window.fetch=fetchMock;const panel=document.createElement('div');FT.LivePrices.render(panel);eq(networkCalls,2,'rendering the panel itself makes no requests');
+    }finally{window.fetch=oldFetch;FT.Storage.commit(function(){return original;},{noUndo:true});}
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
