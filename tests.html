@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script>
 <script>
 (function () {
   'use strict';
@@ -156,7 +156,16 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('Investments view renders with empty and sample holdings',function(){
+    const root=document.getElementById('view-root'),original=JSON.parse(JSON.stringify(FT.Storage.state));
+    try{
+      FT.Storage.commit(function(s){s.investments=[];s.recurring=[];},{noUndo:true});FT.App.navigate('investments');
+      ok(root.textContent.includes('Investments'));ok(root.textContent.includes('SIP calculator'));
+      FT.Storage.commit(function(s){s.investments=[{id:'sample-fund',type:'mutual-fund',name:'Sample Fund',invested:1000,value:1200,sip:100,since:'2025-01-01'}];s.recurring=[];},{noUndo:true});
+      FT.App.navigate('investments');ok(root.textContent.includes('Sample Fund'));ok(root.textContent.includes('₹'));
+    }finally{FT.Storage.commit(function(){return original;},{noUndo:true});}
+  });
   test('account helpers adjust balances and block overdrafts',function(){const s={accounts:[{id:'a',name:'Bank',balance:100}],cards:[{id:'c',name:'Card',outstanding:80}]};FT.Accounts.adjust(s,'a',-20);eq(s.accounts[0].balance,80);FT.Accounts.adjust(s,'c',25);eq(s.cards[0].outstanding,55);eq(FT.Accounts.targetName(s,'c'),'Card');eq(FT.Accounts.total(s),80);let blocked=false;try{FT.Accounts.adjust(s,'a',-500);}catch(_){blocked=true;}ok(blocked);});
   test('credit card minimum due and paid-this-month helpers',function(){const c={outstanding:10000,payments:[]};eq(FT.Cards.minDue(c),500);ok(!FT.Cards.paidThisMonth(c));c.payments.push({date:new Date().toISOString().slice(0,10),amount:500});ok(FT.Cards.paidThisMonth(c));});
   test('expense summary trend filters and owned categories',function(){const m=new Date().toISOString().slice(0,7),s={budget:[{name:'Food',type:'expense',amount:500}],expenses:[{type:'expense',date:m+'-01',category:'Food',amount:100,note:'lunch',accountId:'a'},{type:'expense',date:m+'-02',category:'EMI',amount:50,source:'emi'},{type:'transfer',date:m+'-03',category:'Transfer',amount:20}]};eq(FT.Expenses.summary(s,m).spent,100);eq(FT.Expenses.summary(s,m).budget,500);eq(FT.Expenses.trend(s,m,'',1)[0].spent,100);ok(FT.Expenses.matches(s.expenses[0],{search:'lunch',category:'Food',type:'expense',min:'50',max:'200',account:'a'}));ok(!FT.Expenses.matches(s.expenses[0],{search:'lunch',category:'',type:'',min:'101',max:'',account:'all'}));ok(FT.Expenses.isTransfer(s.expenses[2]));});
@@ -379,6 +388,26 @@
       let missing=null;try{await store.parseBackupText(encrypted);}catch(error){missing=error;}ok(missing&&missing.code==='ENCRYPTED','missing password has ENCRYPTED code');
     }
     realm.frame.remove();
+  });
+  test('investment CAGR, XIRR, portfolio and SIP calculations',function(){
+    near(FT.Investments.cagr(100,121,'2024-01-01','2026-01-01'),10,0.15);
+    near(FT.Investments.xirr([{date:'2024-01-01',amount:-1000},{date:'2025-01-01',amount:1100}]),10,0.15);
+    eq(FT.Investments.xirr([{date:'2024-01-01',amount:-100},{date:'2024-02-01',amount:-10}]),null);
+    const state={investments:[{type:'stock',quantity:2,buyPrice:10,currentPrice:15},{type:'mutual-fund',invested:100,value:120,sip:25}]};
+    const p=FT.Investments.portfolio(state);eq(p.invested,120);eq(p.current,150);eq(p.gain,30);eq(p.monthlySip,25);
+    const series=FT.Investments.sipProjection(1000,10,10,5,0),target=series[series.length-1].value,required=FT.Investments.sipRequired(target,10,10,5,0);
+    near(required,1000,0.001);eq(FT.Investments.sipRequired(100,10,10,0,200),0);
+    const allocation=FT.Investments.allocation({investments:[{type:'stock',quantity:1,currentPrice:60},{type:'fd',value:40}],targetAlloc:{equity:50,debt:50,gold:0}});
+    eq(allocation.find(function(x){return x.type==='equity';}).actual,60);eq(allocation.find(function(x){return x.type==='equity';}).sell,10);
+  });
+  test('recurring SIP rules synchronize holdings and advance only nearby posting dates',function(){
+    const today=new Date().toISOString().slice(0,10), state={investments:[{id:'fund',type:'mutual-fund',sip:400}],recurring:[]};
+    FT.Recurring.syncSips(state);eq(state.investments[0].sip,400,'typed SIP remains without linked rules');
+    state.recurring=[{id:'weekly',type:'sip',refId:'fund',amount:100,freq:'weekly',active:true,count:0,startDate:today,day:+today.slice(8,10)}];
+    FT.Recurring.syncSips(state);near(state.investments[0].sip,100*52/12);
+    state.recurring[0].active=false;FT.Recurring.syncSips(state);eq(state.investments[0].sip,0,'paused linked rule contributes zero');
+    state.recurring[0].active=true;state.recurring[0].freq='monthly';FT.Recurring.syncSips(state);eq(state.investments[0].sip,100);
+    ok(FT.Recurring.markPosted(state,'fund',today));eq(state.recurring[0].count,1);ok(!FT.Recurring.markPosted(state,'fund','2035-01-01'));eq(state.recurring[0].count,1);
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());

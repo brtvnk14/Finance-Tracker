@@ -374,6 +374,7 @@
       state = normalize(id === 'default' ? clone(sampleData) : { loans: [], settings: {} });
       lastStamp = Math.max(lastStamp, Date.parse(state.updatedAt) || 0);
     }
+    try { if (FT.Recurring && typeof FT.Recurring.syncSips === 'function') FT.Recurring.syncSips(state); } catch (_) {}
     if (copies.idbAvailable && copies.localRaw != null) deleteLocalAfterIdbWrite.add(key);
     if (copies.foundCorrupt) toast(copies.corruptNeedsBackup === undefined ? 'Saved data was corrupt. A copy was preserved before starting fresh.' : 'Saved data is corrupt and could not be backed up. It was left untouched.', 'error');
     clearHistory(); firstSeen(); notify();
@@ -581,6 +582,7 @@
       const winner = copies.winner;
       if (!winner || (Date.parse(winner.parsed.data.updatedAt) || 0) <= (Date.parse(state.updatedAt) || 0)) return false;
       state = normalize(winner.parsed.data, winner.parsed.report); lastDropped = winner.parsed.report; lastStamp = Math.max(lastStamp, Date.parse(state.updatedAt) || 0);
+      try { if (FT.Recurring && typeof FT.Recurring.syncSips === 'function') FT.Recurring.syncSips(state); } catch (_) {}
       changeRevision++; clearHistory(); notify(); toast('Updated with changes made in another tab.', 'ok'); return true;
     });
   }
