@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script>
 <script>
 (function () {
   'use strict';
@@ -156,7 +156,7 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals'&&view.id!=='retirement'&&view.id!=='net-worth'&&view.id!=='trends';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
   test('Investments view renders with empty and sample holdings',function(){
     const root=document.getElementById('view-root'),original=JSON.parse(JSON.stringify(FT.Storage.state));
     try{
@@ -444,6 +444,28 @@
     FT.App.navigate('retirement');const root=document.getElementById('view-root');
     ok(root.textContent.includes('Retirement Planner'));ok(root.textContent.includes('What if I retire at a different age?'));
     ok(root.querySelector('#retirement-saving-chart'));ok(root.querySelector('#retirement-drawdown-chart'));ok(root.querySelector('tbody tr'));
+  });
+  test('net worth totals include account and investment assets plus loans and cards',function(){
+    const totals=FT.NetWorth.compute({accounts:[{name:'Bank',balance:1000},{name:'Overdraft',balance:-50}],investments:[{type:'stock',name:'Shares',quantity:2,currentPrice:3},{type:'mutual-fund',name:'Fund',value:200},{type:'fd',name:'Deposit',value:300}],loans:[{name:'Home loan',balance:500}],cards:[{name:'Card',outstanding:100}]});
+    eq(totals.assets,1506);eq(totals.liabilities,600);eq(totals.netWorth,906);eq(totals.byType['Bank accounts'],1000);
+  });
+  test('monthly snapshot upsert replaces the month and keeps the newest 240',function(){
+    const snapshots=[];let date=new Date(2000,0,1);
+    for(let i=0;i<300;i++){snapshots.push({date:date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-01',assets:i,debt:0,netWorth:i});date.setMonth(date.getMonth()+1);}
+    const state={accounts:[{balance:100}],loans:[{balance:20}],snapshots:snapshots};
+    FT.NetWorth.upsertSnapshot(state,'2026-12-12');FT.NetWorth.upsertSnapshot(state,'2026-12-20');
+    eq(state.snapshots.length,240);eq(state.snapshots.filter(function(x){return x.date.slice(0,7)==='2026-12';}).length,1);
+    const current=state.snapshots[state.snapshots.length-1];eq(current.date,'2026-12-20');eq(current.assets,100);eq(current.debt,20);eq(current.netWorth,80);
+  });
+  test('historical debt pace handles falling, rising and single-point histories',function(){
+    const falling=FT.Trends.historicalPace([{date:'2026-01-31',debt:300},{date:'2026-02-28',debt:200},{date:'2026-03-31',debt:100}]);eq(falling.months,2);eq(falling.perMonth,100);eq(falling.monthsLeft,1);
+    const rising=FT.Trends.historicalPace([{date:'2026-01-31',debt:100},{date:'2026-03-31',debt:200}]);eq(rising.perMonth,-50);eq(rising.monthsLeft,null);
+    eq(FT.Trends.historicalPace([{date:'2026-01-31',debt:100}]),null);
+  });
+  test('Net Worth and Trends views render with history and projection charts',function(){
+    FT.App.navigate('net-worth');let root=document.getElementById('view-root');ok(root.textContent.includes('Net Worth'));ok(root.querySelector('#networth-chart'));ok(root.querySelector('tbody tr'));
+    FT.App.navigate('trends');root=document.getElementById('view-root');ok(root.textContent.includes('Projected debt'));ok(root.querySelector('#trend-history-chart'));ok(root.querySelector('#trend-debt-chart'));
+    const chart=FT.Trends.projectedChart({series:Array.from({length:1201},function(_,i){return i;})},{series:Array.from({length:1001},function(_,i){return i;})},60);ok(chart.labels.length<=60);eq(chart.base[chart.base.length-1],1200);
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
