@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script>
 <script>
 (function () {
   'use strict';
@@ -156,7 +156,7 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals'&&view.id!=='retirement'&&view.id!=='net-worth'&&view.id!=='trends'&&view.id!=='advisor'&&view.id!=='tax-planning';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals'&&view.id!=='retirement'&&view.id!=='net-worth'&&view.id!=='trends'&&view.id!=='advisor'&&view.id!=='tax-planning'&&view.id!=='reports';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
   test('Investments view renders with empty and sample holdings',function(){
     const root=document.getElementById('view-root'),original=JSON.parse(JSON.stringify(FT.Storage.state));
     try{
@@ -492,6 +492,7 @@
     const senior=FT.Tax.compute({tax:{grossAnnual:1000000,selfSenior:true,parentsSenior:true},loans:[],expenses:[],insurance:[{type:'health',freq:'yearly',premium:40000,forWhom:'self',taxSection:'80D',active:true},{type:'health',freq:'yearly',premium:60000,forWhom:'parents',taxSection:'80D',active:true}],investments:[]},2026);
     eq(senior.rows.find(function(r){return r.item==='Section 80D — self & family';}).counted,40000);eq(senior.rows.find(function(r){return r.item==='Section 80D — parents';}).counted,50000);
     const single=FT.Tax.compute({tax:{grossAnnual:1000000},loans:[],expenses:[],investments:[],insurance:[{freq:'once',premium:500000,taxSection:'80C',active:true}]},2026);eq(single.rows.find(function(r){return r.item==='Section 80C';}).used,0);
+    const noNps=FT.Tax.compute({tax:{grossAnnual:1000000},loans:[],expenses:[],investments:[],insurance:[]},2026);ok(typeof noNps.rows.find(function(r){return r.item==='Section 80CCD(1B)';}).notes==='string');
   });
   test('tax imports classify FY expenses once, cap deductions and split home-loan EMIs',function(){
     const state={salary:100000,loans:[
@@ -523,6 +524,26 @@
   });
   test('Tax Planning view renders the FY comparison and deduction details',function(){
     FT.App.navigate('tax-planning');const root=document.getElementById('view-root');ok(root.textContent.includes('Tax Planning'));ok(root.textContent.includes('Old vs new regime'));ok(root.textContent.includes('Break-even'));ok(root.querySelector('#tax-fy'));ok(root.querySelector('tbody tr'));
+  });
+  test('all reports build on sample and empty state, and Reports view renders without error',function(){
+    const sample=FT.Storage.state, reports=FT.Reports.build(sample,2026);eq(reports.length,6);reports.forEach(function(r){ok(r.title);ok(Array.isArray(r.sections));r.sections.forEach(function(s){ok(Array.isArray(s.cols));ok(Array.isArray(s.rows));});ok(FT.Reports.csv(r).charCodeAt(0)===0xfeff);eq(JSON.parse(FT.Reports.json(r)).id,r.id);});
+    const empty=FT.Storage.normalize({loans:[],accounts:[],cards:[],investments:[],expenses:[],snapshots:[],settings:{},tax:{}});eq(FT.Reports.build(empty,2026).length,6);
+    FT.App.navigate('reports');const root=document.getElementById('view-root');ok(root.textContent.includes('Annual & Tax Report'));ok(root.textContent.includes('Year in Review'));ok(root.querySelector('#reports-year'));ok(root.querySelectorAll('[data-csv]').length===6);
+  });
+  test('report CSV has UTF-8 BOM and quotes fields correctly; JSON parses',function(){
+    const report={id:'test',title:'Example',notes:'note, with comma',sections:[{title:'Rows',cols:[{h:'Name',t:'text'},{h:'Value',t:'text'}],rows:[['A, "quoted"','line\nbreak']]}]};
+    const text=FT.Reports.csv(report);ok(text.charCodeAt(0)===0xfeff);ok(text.indexOf('"A, ""quoted"""')>=0);ok(text.indexOf('"line\nbreak"')>=0);ok(text.indexOf('"note, with comma"')>=0);
+    const parsed=JSON.parse(FT.Reports.json(report));eq(parsed.title,'Example');eq(parsed.sections[0].rows[0][0],'A, "quoted"');
+  });
+  test('Year in Review reports annual income, category year-on-year change and net-worth change',function(){
+    const state={salary:0,expenses:[
+      {type:'income',date:'2025-05-01',amount:50000,category:'Salary'},
+      {type:'income',date:'2026-05-01',amount:60000,category:'Salary'},
+      {type:'expense',date:'2025-05-03',amount:1000,category:'Food'},
+      {type:'expense',date:'2026-05-03',amount:1500,category:'Food'}
+    ],snapshots:[{date:'2026-04-01',assets:100000,debt:40000,netWorth:60000},{date:'2027-03-30',assets:140000,debt:30000,netWorth:110000}],loans:[]};
+    const report=FT.Reports.yearReview(state,2026), r=report.review;eq(r.income,60000);eq(r.categoryChange.Food,1500);eq(r.previousCategory.Food,1000);eq(r.netWorthChange,50000);
+    const category=report.sections.find(function(s){return s.title==='Spending by category vs previous year';}).rows.find(function(row){return row[0]==='Food';});eq(category[3],50);
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
