@@ -72,7 +72,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script>
 <script>
 (function () {
   'use strict';
@@ -156,7 +156,7 @@
     } finally {window.showDirectoryPicker=originalPicker;await FT.AutoBackup.disable();}
   });
   test('shell renders five quick tabs and all 20 views', function () { eq(document.querySelectorAll('#quick-tabs a').length, 5); eq(document.querySelectorAll('#side-menu [data-view-link]').length, 20); });
-  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals'&&view.id!=='retirement'&&view.id!=='net-worth'&&view.id!=='trends'&&view.id!=='advisor';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
+  test('all registered placeholder routes render', function () { Array.from(FT.App.views || []).filter(function(view){return view.id!=='data'&&view.id!=='loans'&&view.id!=='payoff-simulator'&&view.id!=='loan-optimizer'&&view.id!=='bank-accounts'&&view.id!=='credit-cards'&&view.id!=='income-expenses'&&view.id!=='recurring'&&view.id!=='investments'&&view.id!=='bills'&&view.id!=='insurance'&&view.id!=='savings-goals'&&view.id!=='retirement'&&view.id!=='net-worth'&&view.id!=='trends'&&view.id!=='advisor'&&view.id!=='tax-planning';}).forEach(function (view) { FT.App.navigate(view.id); ok(document.getElementById('view-root').textContent.includes('Coming in a later part')); }); });
   test('Investments view renders with empty and sample holdings',function(){
     const root=document.getElementById('view-root'),original=JSON.parse(JSON.stringify(FT.Storage.state));
     try{
@@ -479,6 +479,50 @@
     FT.Advisor.QUESTIONS.forEach(function(question){const response=FT.Advisor.answer(FT.Storage.state,question.id);eq(response.title,question.label);ok(response.text);});
     FT.App.navigate('advisor');const root=document.getElementById('view-root');ok(root.textContent.includes('not licensed financial advice'));
     FT.Advisor.QUESTIONS.forEach(function(question){const button=root.querySelector('[data-question="'+question.id+'"]');ok(button);button.click();ok(!root.querySelector('#advisor-answer').hidden);ok(root.querySelector('#advisor-answer').textContent.includes(question.label));});
+  });
+  test('Indian FY tax slabs, rebates, marginal relief, deductions and break-even',function(){
+    eq(FT.Tax.slabTax('new',1425000),93750);eq(FT.Tax.taxFor('new',1425000),97500);
+    eq(FT.Tax.taxFor('old',1250000),195000);eq(FT.Tax.taxFor('new',1200000),0);eq(FT.Tax.taxFor('old',500000),0);
+    eq(FT.Tax.taxFor('new',1210000),10000,'marginal relief caps tax at income over ₹12 lakh');
+    eq(FT.Tax.fyStartOf('2026-04-01'),2026);eq(FT.Tax.fyStartOf('2027-03-31'),2026);eq(FT.Tax.fyStartOf('2027-04-01'),2027);eq(FT.Tax.fyLabel(2026),'2026-27');
+    const newTax=FT.Tax.taxFor('new',1425000),be=FT.Tax.breakEvenDeductions(1500000,newTax);near(FT.Tax.taxFor('old',1500000-be),newTax,.0001);
+    const capped=FT.Tax.compute({salary:0,tax:{grossAnnual:1500000,other80c:200000,homeInterestOverrideOn:true,homeInterestOverride:200000},loans:[],expenses:[],insurance:[],investments:[]},2026);
+    eq(capped.rows.find(function(r){return r.item==='Section 80C';}).counted,150000);eq(capped.rows.find(function(r){return r.item==='Home-loan interest — 24(b)';}).counted,200000);
+    const persisted=FT.Storage.normalize({loans:[],tax:{grossAnnual:900000,other80c:12345,extraNps:6789,homeInterestOverrideOn:true,homeInterestOverride:45678,selfSenior:true}});eq(persisted.tax.grossAnnual,900000);eq(persisted.tax.other80c,12345);eq(persisted.tax.extraNps,6789);eq(persisted.tax.homeInterestOverride,45678);ok(persisted.tax.selfSenior);
+    const senior=FT.Tax.compute({tax:{grossAnnual:1000000,selfSenior:true,parentsSenior:true},loans:[],expenses:[],insurance:[{type:'health',freq:'yearly',premium:40000,forWhom:'self',taxSection:'80D',active:true},{type:'health',freq:'yearly',premium:60000,forWhom:'parents',taxSection:'80D',active:true}],investments:[]},2026);
+    eq(senior.rows.find(function(r){return r.item==='Section 80D — self & family';}).counted,40000);eq(senior.rows.find(function(r){return r.item==='Section 80D — parents';}).counted,50000);
+    const single=FT.Tax.compute({tax:{grossAnnual:1000000},loans:[],expenses:[],investments:[],insurance:[{freq:'once',premium:500000,taxSection:'80C',active:true}]},2026);eq(single.rows.find(function(r){return r.item==='Section 80C';}).used,0);
+  });
+  test('tax imports classify FY expenses once, cap deductions and split home-loan EMIs',function(){
+    const state={salary:100000,loans:[
+      {id:'home',type:'home',name:'Home Loan',original:3000000,balance:2700000,rate:8.25,emi:25375,startDate:'2021-04-01',payments:[{date:'2024-06-10',amount:25375,interest:18000,principal:7375}]},
+      {id:'personal',type:'personal',name:'Personal Loan',original:500000,balance:300000,rate:12,emi:10000,startDate:'2023-01-01',payments:[]}
+    ],expenses:[
+      {type:'expense',date:'2024-04-10',amount:25000,category:'LIC',note:'LIC life premium'},
+      {type:'expense',date:'2024-04-15',amount:30000,category:'SIP',description:'PPF deposit'},
+      {type:'expense',date:'2024-05-15',amount:15000,category:'NPS',note:'NPS contribution'},
+      {type:'expense',date:'2024-05-20',amount:12000,category:'Insurance',note:'Star Health premium'},
+      {type:'expense',date:'2024-06-20',amount:18000,category:'Insurance',note:'Health insurance for mother'},
+      {type:'expense',date:'2024-04-05',amount:25375,category:'Loan EMI',note:'Home EMI'},
+      {type:'expense',date:'2024-05-05',amount:25375,category:'Loan EMI',note:'Home EMI'},
+      {type:'expense',date:'2024-04-06',amount:10000,category:'Loan EMI',note:'Personal Loan EMI'},
+      {type:'expense',date:'2024-04-07',amount:800,category:'Groceries',note:'Home baking groceries'},
+      {type:'expense',date:'2023-04-10',amount:50000,category:'LIC',note:'LIC premium'},
+      {type:'expense',date:'2024-06-10',amount:25375,category:'Loan EMI',note:'Home loan EMI',source:'emi',paymentId:'pay-home'}
+    ],investments:[{id:'ppf',type:'ppf'},{id:'nps',type:'nps'}],insurance:[],tax:{grossAnnual:1500000}};
+    state.expenses.push({type:'expense',date:'2024-04-18',amount:5000,category:'SIP',note:'EPF monthly',source:'sip',refId:'ppf'});
+    state.expenses.push({type:'expense',date:'2024-05-18',amount:6000,category:'SIP',note:'NPS monthly',source:'sip',refId:'nps'});
+    const out=FT.Tax.compute(state,2024);eq(out.imported.life,25000);eq(out.imported.ppf,30000);eq(out.imported.nps,15000);eq(out.imported.healthSelf,12000);eq(out.imported.healthParents,18000);
+    eq(out.imported.sipPpf,5000);eq(out.imported.sipNps,6000);eq(out.imported.importedHomeEmis,2);eq(out.imported.exactHomePayments,1);
+    near(out.imported.homePrincipal+out.imported.homeInterest,25375*3,.01);
+    const homeRow=out.rows.find(function(r){return r.item==='Home-loan interest — 24(b)';});ok(homeRow.notes.indexOf('estimated')>=0);ok(homeRow.notes.indexOf('2 recorded / imported entries')>=0);
+    const nextFy=FT.Tax.compute(state,2025);eq(nextFy.imported.life,0);eq(nextFy.imported.importedHomeEmis,0);
+    state.insurance=[{type:'health',freq:'yearly',premium:9000,forWhom:'self',taxSection:'80D',active:true}];const policyTax=FT.Tax.compute(state,2024);eq(policyTax.imported.healthSelf,0);eq(policyTax.rows.find(function(r){return r.item==='Section 80D — self & family';}).used,9000);
+    state.insurance.push({type:'life',freq:'yearly',premium:11000,forWhom:'self',taxSection:'80C',active:true});const policy80c=FT.Tax.compute(state,2024);eq(policy80c.imported.life,0);
+    const override=FT.Tax.compute(Object.assign({},state,{tax:{grossAnnual:1500000,homeInterestOverrideOn:true,homeInterestOverride:70000}}),2024);eq(override.imported.homeInterest,70000);
+  });
+  test('Tax Planning view renders the FY comparison and deduction details',function(){
+    FT.App.navigate('tax-planning');const root=document.getElementById('view-root');ok(root.textContent.includes('Tax Planning'));ok(root.textContent.includes('Old vs new regime'));ok(root.textContent.includes('Break-even'));ok(root.querySelector('#tax-fy'));ok(root.querySelector('tbody tr'));
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
