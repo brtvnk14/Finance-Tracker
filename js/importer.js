@@ -130,6 +130,7 @@
           if (!category) category = suggestedCategory(note, entry.type, state);
         }
         if (!category) category = entry.type === 'income' ? 'Other Income' : 'Other';
+        if (entry.type === 'expense' && FT.Statements && typeof FT.Statements.normalizeCategory === 'function') category = FT.Statements.normalizeCategory(category, state);
         const existingCategory = (state.budget || []).find(function (x) { return x.name.toLowerCase() === category.toLowerCase(); }); if (existingCategory) category = existingCategory.name;
         const tx = { id: 'import-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), date: date, type: entry.type, amount: entry.amount, category: category, accountId: accountId, note: note, tags: [], source: '', refId: '', paymentId: '', recurId: '', receipt: '', splitId: '' };
         const strict = keyFor(tx, false), loose = keyFor(tx, true), useLoose = !!cfg.looseMatch, key = useLoose ? 'L:' + loose : strict, allKey = useLoose ? 'L:' + loose : strict;
@@ -199,7 +200,13 @@
     dialog.addEventListener('input', update); dialog.addEventListener('change', update); update();
     form.onsubmit = function (event) { event.preventDefault(); const cfg = currentCfg(), result = buildRows(cfg, rows, FT.Storage.state); try { FT.Storage.commit(function (state) {
       const categorySet = new Set((state.budget || []).map(function (x) { return x.name.toLowerCase(); }));
-      if (dialog.querySelector('#import-create-cats').checked) result.rows.forEach(function (tx) { if (tx.type === 'expense' && !categorySet.has(tx.category.toLowerCase())) { state.budget.push({ id: FT.Storage.uid('budget'), name: tx.category, type: 'expense', amount: 0, icon: '📄', rollover: false }); categorySet.add(tx.category.toLowerCase()); } });
+      if (dialog.querySelector('#import-create-cats').checked) result.rows.forEach(function (tx) {
+        if (tx.type === 'expense') {
+          if (FT.Statements && typeof FT.Statements.normalizeCategory === 'function') tx.category = FT.Statements.normalizeCategory(tx.category, state);
+          if (FT.Statements && typeof FT.Statements.isSystemCategory === 'function' && FT.Statements.isSystemCategory(tx.category)) return;
+        }
+        if (tx.type === 'expense' && !categorySet.has(tx.category.toLowerCase())) { state.budget.push({ id: FT.Storage.uid('budget'), name: tx.category, type: 'expense', amount: 0, icon: '📄', rollover: false }); categorySet.add(tx.category.toLowerCase()); }
+      });
       result.rows.forEach(function (tx) { state.expenses.push(tx); });
       if (cfg.accountId && dialog.querySelector('#import-adjust').checked && FT.Accounts && FT.Accounts.adjust) result.rows.forEach(function (tx) { FT.Accounts.adjust(state, cfg.accountId, tx.type === 'income' ? tx.amount : -tx.amount); });
       state.settings.lastStatementImport = new Date().toISOString().slice(0, 10);

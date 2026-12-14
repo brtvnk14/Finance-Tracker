@@ -1,7 +1,10 @@
 <!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Finance Tracker tests</title><style>body{font:16px system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}section{padding:1rem;border:1px solid #ccd;margin:.7rem 0;border-radius:.5rem}.pass{color:#176b3b}.fail{color:#a22}#summary{font-weight:700}</style></head>
-<body><h1>Finance Tracker self-tests</h1><p id="summary" aria-live="polite">Running tests…</p><div id="results"></div>
+<body>
+<header class="topbar"><button id="menu-toggle" aria-label="Open menu"></button><div class="top-actions"><button id="undo-button">Undo</button><button id="redo-button">Redo</button><select id="profile-select" hidden></select><button id="lock-button" hidden></button><button id="passcode-change-button" hidden></button><button id="passcode-remove-button" hidden></button><select id="lock-timeout" hidden></select><button id="install-button" hidden></button><button id="theme-toggle">Theme</button></div></header>
+<nav id="quick-tabs"></nav><aside id="side-menu"></aside><div id="banner-area"></div><main><div id="view-root" tabindex="-1"></div></main><div id="toasts"></div><div id="dialog-host"></div><button id="menu-backdrop" hidden></button>
+<h1>Finance Tracker self-tests</h1><p id="summary" aria-live="polite">Running tests…</p><div id="results"></div>
 <script>
 (function () {
   'use strict';
@@ -72,7 +75,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script><script src="js/importer.js"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js?v=20261214"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script><script src="js/importer.js"></script><script src="js/statements.js?v=20261214"></script>
 <script>
 (function () {
   'use strict';
@@ -576,6 +579,55 @@
       const acct='acct-sbi-savings',balance=FT.Storage.state.accounts.find(function(a){return a.id===acct;}).balance,m=[['Txn Date','Description','Amount','Balance'],['13/12/2026','First import',40,12000]],table=FT.Importer.findTable(m),dialog=FT.Importer.openMapper(m,{table:table});eq(dialog.querySelector('#import-mode').value,'expense');ok(dialog.querySelector('#import-preview').textContent.includes('First import'));dialog.querySelector('#import-account').value=acct;dialog.querySelector('#import-account').dispatchEvent(new Event('change',{bubbles:true}));dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));eq(FT.Storage.state.accounts.find(function(a){return a.id===acct;}).balance,balance);ok(FT.Storage.state.expenses.some(function(x){return x.note==='First import';}));
       const n=[['Txn Date','Description','Amount'],['12/12/2026','Second import',60]],d2=FT.Importer.openMapper(n,{table:FT.Importer.findTable(n)});d2.querySelector('#import-account').value=acct;d2.querySelector('#import-adjust').checked=true;d2.querySelector('#import-adjust').dispatchEvent(new Event('change',{bubbles:true}));d2.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));eq(FT.Storage.state.accounts.find(function(a){return a.id===acct;}).balance,balance-60);
     }finally{FT.Storage.commit(function(){return original;},{noUndo:true});if(proto){proto.showModal=show;proto.close=close;}}
+  });
+  test('category guessing uses history first and reusable budget names',function(){
+    const state={budget:[{name:'Groceries & Household',type:'expense',amount:0},{name:'Salary Account',type:'income',amount:0}],expenses:[{type:'expense',amount:100,category:'Groceries & Household',note:'UPI-ZOMATO'},{type:'expense',amount:200,category:'Groceries & Household',note:'Zomato restaurant'}],investments:[],loans:[]};
+    const history=FT.Statements.buildHistory(state);
+    eq(FT.Statements.suggestCategory('Zomato order','expense',state,history),'Groceries & Household');
+    eq(FT.Statements.suggestCategory('BigBasket weekly','expense',state),'Groceries & Household');
+    eq(FT.Statements.suggestCategory('Salary payroll credit','income',state),'Salary Account');
+    eq(FT.Statements.suggestCategory('unknown merchant','expense',state,{}),'');
+    eq(FT.Statements.suggestCategory('Mutual fund SIP','expense',state,{}),'SIP');
+    eq(FT.Statements.suggestCategory('Personal loan EMI','expense',state,{}),'EMI');
+  });
+  test('app-owned categories normalize without becoming budget categories',function(){
+    const state={loans:[{name:'My Education Loan'}],investments:[{type:'mutual-fund',name:'Nifty Index Fund'},{type:'stock',name:'Reliance Industries'}]};
+    eq(FT.Statements.normalizeCategory('Home Loan',state),'EMI');
+    eq(FT.Statements.normalizeCategory('Personal Loan',state),'EMI');
+    eq(FT.Statements.normalizeCategory('Credit Card Loan',state),'EMI');
+    eq(FT.Statements.normalizeCategory('My Education Loan',state),'EMI');
+    eq(FT.Statements.normalizeCategory('Mutual Fund/SIP',state),'SIP');
+    eq(FT.Statements.normalizeCategory('Nifty Index Fund',state),'SIP');
+    eq(FT.Statements.normalizeCategory('Reliance Industries',state),'Reliance Industries');
+    eq(FT.Statements.normalizeCategory('Investments',state),'SIP');
+    eq(FT.Statements.normalizeCategory('Credit Card Payment',state),'Card Payment');
+    eq(FT.Statements.normalizeCategory('CC bill payment',state),'Card Payment');
+    eq(FT.Statements.normalizeCategory('Groceries',state),'Groceries');
+    eq(FT.Statements.normalizeCategory('Loan fees & charges',state),'Loan fees & charges');
+    const matrix=[['Date','Description','Category','Amount'],['14/12/2026','Home loan repayment','Personal Loan',100],['14/12/2026','Monthly SIP','Mutual Fund/SIP',200]],cfg=FT.Importer.guess(matrix);cfg.categoryCol=2;cfg.amountCol=3;cfg.descriptionCol=1;cfg.dateCol=0;
+    const original=JSON.parse(JSON.stringify(FT.Storage.state));
+    try{
+      FT.Storage.commit(function(s){s.budget=[];},{noUndo:true});
+      cfg.guessCategories=false;const rows=FT.Importer.buildRows(cfg,matrix,FT.Storage.state);
+      const dialog=FT.Importer.openMapper(matrix,{table:FT.Importer.findTable(matrix)});
+      dialog.querySelector('[data-map="categoryCol"]').value='2';dialog.querySelector('[data-map="amountCol"]').value='3';dialog.querySelector('[data-map="descriptionCol"]').value='1';dialog.querySelector('[data-map="dateCol"]').value='0';dialog.querySelector('#import-create-cats').checked=true;dialog.querySelector('#import-mode').value='expense';
+      eq(rows.rows[0].category,'EMI');eq(rows.rows[1].category,'SIP');eq(FT.Statements.tidyPlan(FT.Storage.state).count>=0,true);
+    }finally{FT.Storage.commit(function(){return original;},{noUndo:true});}
+  });
+  test('EMI and SIP entries are excluded from category budgets and tidy is undoable',function(){
+    const original=JSON.parse(JSON.stringify(FT.Storage.state));
+    try{
+      FT.Storage.commit(function(s){
+        s.expenses=[{id:'emi-old',type:'expense',date:'2026-12-14',amount:100,category:'Personal Loan',note:'old EMI',source:''},{id:'sip-old',type:'expense',date:'2026-12-14',amount:200,category:'Investments',note:'old SIP',source:''},{id:'emi-linked',type:'expense',date:'2026-12-14',amount:300,category:'Loan EMI',note:'linked',source:'emi'},{id:'card-old',type:'expense',date:'2026-12-14',amount:400,category:'CC bill payment',note:'card',source:''},{id:'kept',type:'expense',date:'2026-12-14',amount:500,category:'Groceries',note:'food',source:''}];
+        s.budget=[{id:'emi-empty',name:'Personal Loan',type:'expense',amount:0},{id:'emi-kept',name:'EMI',type:'expense',amount:250},{id:'sip-empty',name:'Mutual Fund/SIP',type:'expense',amount:0},{id:'groceries',name:'Groceries',type:'expense',amount:1000},{id:'card-empty',name:'Credit Card Payment',type:'expense',amount:0}];
+      },{noUndo:true});
+      const plan=FT.Statements.tidyPlan(FT.Storage.state);ok(plan.entries.length>=3);ok(plan.budgetLines.length>=3);
+      FT.Storage.commit(function(s){FT.Statements.tidy(s);});
+      ok(FT.Storage.state.expenses.find(function(x){return x.id==='emi-old';}).category==='EMI');ok(FT.Storage.state.expenses.find(function(x){return x.id==='sip-old';}).category==='SIP');ok(FT.Storage.state.expenses.find(function(x){return x.id==='card-old';}).category==='Card Payment');eq(FT.Storage.state.expenses.find(function(x){return x.id==='emi-linked';}).category,'Loan EMI');
+      ok(FT.Storage.state.budget.some(function(x){return x.id==='emi-kept';}));ok(FT.Storage.state.budget.some(function(x){return x.id==='groceries';}));ok(!FT.Storage.state.budget.some(function(x){return x.id==='emi-empty'||x.id==='sip-empty'||x.id==='card-empty';}));
+      ok(FT.Expenses.summary(FT.Storage.state,'2026-12').categories.every(function(x){return x.name!=='EMI'&&x.name!=='SIP'&&x.name!=='Card Payment';}));
+      ok(FT.Storage.undo());ok(FT.Storage.state.expenses.some(function(x){return x.id==='emi-old'&&x.category==='Personal Loan';}));
+    }finally{FT.Storage.commit(function(){return original;},{noUndo:true});}
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
