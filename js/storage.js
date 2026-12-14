@@ -99,7 +99,7 @@
       budget: objectList('budget', d.budget, report, function (item) { return { id: text(item.id, '') || uid('budget'), name: text(item.name), amount: number(item.amount, 0), type: choice(item.type, ['expense','saving'], 'expense'), icon: text(item.icon), rollover: boolean(item.rollover, false) }; }),
       expenses: keep('expenses', d.expenses, function (item) { return isPlainObject(item) && number(item.amount, 0) > 0 && !!isoDate(item.date); }, report).map(function (item) {
         const tags = Array.isArray(item.tags) ? item.tags : typeof item.tags === 'string' ? item.tags.split(',') : [];
-        return { id: text(item.id, '') || uid('tx'), type: choice(item.type, ['expense','income','transfer'], 'expense'), toId: text(item.toId), date: isoDate(item.date), category: text(item.category), amount: number(item.amount, 0), accountId: text(item.accountId), note: text(item.note || item.description), source: choice(item.source, ['emi','sip',''], ''), refId: text(item.refId), paymentId: text(item.paymentId), recurId: text(item.recurId), tags: tags.map(function (tag) { return text(tag).replace(/#/g, '').trim(); }).filter(Boolean), receipt: text(item.receipt), splitId: text(item.splitId) };
+        return { id: text(item.id, '') || uid('tx'), type: choice(item.type, ['expense','income','transfer'], 'expense'), toId: text(item.toId), date: isoDate(item.date), category: text(item.category), fileCat: text(item.fileCat), amount: number(item.amount, 0), accountId: text(item.accountId), note: text(item.note || item.description), source: choice(item.source, ['emi','sip',''], ''), refId: text(item.refId), paymentId: text(item.paymentId), recurId: text(item.recurId), tags: tags.map(function (tag) { return text(tag).replace(/#/g, '').trim(); }).filter(Boolean), receipt: text(item.receipt), splitId: text(item.splitId) };
       }),
       recurring: objectList('recurring', d.recurring, report, function (item) { return { id: text(item.id, '') || uid('recur'), type: choice(item.type, ['salary','income','expense','sip','emi','transfer','cardpay'], 'expense'), name: text(item.name), category: text(item.category), amount: number(item.amount, 0), accountId: text(item.accountId), refId: text(item.refId), toId: text(item.toId), day: integer(item.day, 1, 31, 1), startDate: isoDate(item.startDate), active: boolean(item.active, true), lastMonth: isoMonth(item.lastMonth), freq: choice(item.freq, ['weekly','monthly','yearly'], 'monthly'), endDate: isoDate(item.endDate), maxCount: integer(item.maxCount, 0), count: integer(item.count, 0), lastDate: isoDate(item.lastDate) }; }),
       cards: objectList('cards', d.cards, report, function (item) { return { id: text(item.id, '') || uid('card'), name: text(item.name), bank: text(item.bank), last4: text(item.last4).slice(-4), limit: number(item.limit, 0), outstanding: number(item.outstanding, 0), billDay: integer(item.billDay, 1, 31, 1), dueDay: integer(item.dueDay, 1, 31, 1), minDue: number(item.minDue, 0), payments: mappedKeep('card payments', item.payments, report, function (p) { return { date: isoDate(p.date), amount: number(p.amount, 0) }; }, function (p) { return !!p.date && p.amount > 0; }) }; }),
@@ -126,6 +126,27 @@
       result.settings.statementReminder = { enabled: boolean(reminder.enabled, false), day: integer(reminder.day, 1, 28, 1) };
     } else if (result.settings.statementReminder != null) delete result.settings.statementReminder;
     if (result.settings.lastStatementImport != null) result.settings.lastStatementImport = isoDate(result.settings.lastStatementImport);
+    if (isPlainObject(result.settings.categoryMap)) {
+      const map = {};
+      Object.keys(result.settings.categoryMap).forEach(function (key) {
+        const cleanKey = String(key).trim().toLowerCase();
+        if (cleanKey) map[cleanKey] = text(result.settings.categoryMap[key]);
+      });
+      result.settings.categoryMap = map;
+    } else if (result.settings.categoryMap != null) delete result.settings.categoryMap;
+    if (isPlainObject(result.settings.ruleEdits)) {
+      const edits = {};
+      ['expense','income'].forEach(function (type) {
+        if (!Array.isArray(result.settings.ruleEdits[type])) return;
+        edits[type] = result.settings.ruleEdits[type].filter(isPlainObject).map(function (item) {
+          const copy = { category: text(item.category), builtin: text(item.builtin) };
+          if (item.keywords != null) copy.keywords = Array.isArray(item.keywords) ? item.keywords.map(function (keyword) { return text(String(keyword)); }).filter(Boolean) : [];
+          if (item.off) copy.off = true;
+          return copy;
+        });
+      });
+      result.settings.ruleEdits = edits;
+    } else if (result.settings.ruleEdits != null) delete result.settings.ruleEdits;
 
     if (result.accounts.length === 0 && d.savingsAccount != null && Number.isFinite(Number(d.savingsAccount))) {
       result.accounts.push({ id: uid('acct'), name: 'Savings Account', bank: '', type: 'savings', last4: '', balance: Number(d.savingsAccount), reconciledOn: '' });

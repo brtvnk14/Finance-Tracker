@@ -77,8 +77,14 @@
   function guess(matrix) {
     const headers = Array.isArray(matrix) && matrix.length && Array.isArray(matrix[0]) ? matrix[0] : (matrix || []), hs = headers.map(normHeader), find = function (re) { return hs.findIndex(function (x) { return re.test(x); }); };
     let dateCol = find(/\b(txn|transaction|posting|tran) date\b/); if (dateCol < 0) dateCol = find(/\bdate\b/);
-    const debitCol = find(/\b(debit|withdrawal|withdraw|expense)\b/), creditCol = find(/\b(credit|deposit|income)\b/); let amountCol = find(/\b(amount|transaction amount|withdrawal \(dr\) deposit \(cr\))\b/); const typeCol = find(/\b(type|dr cr|debit credit|transaction type)\b/), balanceCol = find(/\b(closing balance|balance)\b/), categoryCol = find(/\b(category|expense category)\b/);
-    let descriptionCol = find(/\b(narration|description|particulars|remarks|details|payee|transaction remarks)\b/); const purposeCol = find(/\bpurpose\b/); if (descriptionCol < 0) descriptionCol = purposeCol;
+    const debitCol = find(/\b(debit|withdrawal|withdraw|expense|expenses|money out|spent)\b/), creditCol = find(/\b(credit|deposit|income|money in|receipts)\b/); let amountCol = find(/\b(amount|transaction amount|withdrawal \(dr\) deposit \(cr\))\b/); const typeCol = find(/\b(type|dr cr|debit credit|transaction type)\b/), balanceCol = find(/\b(closing balance|balance)\b/), categoryCol = find(/\b(category|expense category)\b/);
+    let descriptionCol = find(/\b(narration|description|particulars|remarks|details|transaction remarks)\b/);
+    const purposeCol = find(/\b(purpose|title|item|payee|name|memo)\b/);
+    if (descriptionCol < 0) descriptionCol = purposeCol;
+    else if (Array.isArray(matrix) && matrix.length > 1) {
+      const samples = matrix.slice(1, 21), col = descriptionCol, filled = col >= 0 ? samples.filter(function (row) { return row && String(row[col] || '').trim(); }).length : 0;
+      if (samples.length && filled / samples.length < 0.2 && purposeCol >= 0) descriptionCol = purposeCol;
+    }
     let mode = 'expense';
     if (debitCol >= 0 && creditCol >= 0 && debitCol !== creditCol) mode = 'split';
     else if (debitCol >= 0 && debitCol === creditCol) { mode = 'suffix'; if (amountCol < 0) amountCol = debitCol; }
@@ -125,6 +131,14 @@
       amounts.forEach(function (entry) {
         encounteredDates.push(date);
         let category = catFile;
+        const fileCat = catFile;
+        const lowerFileCat = fileCat.toLowerCase();
+        const savedMap = (state.settings && state.settings.categoryMap) || {};
+        const catMap = cfg.catMap || savedMap;
+        if (catMap && Object.prototype.hasOwnProperty.call(catMap, lowerFileCat)) {
+          const mapped = String(catMap[lowerFileCat] || '').trim();
+          if (mapped) category = mapped;
+        }
         if (!category && cfg.guessCategories) {
           if (FT.Statements && typeof FT.Statements.suggestCategory === 'function') category = FT.Statements.suggestCategory(note, entry.type, state);
           if (!category) category = suggestedCategory(note, entry.type, state);
@@ -132,7 +146,7 @@
         if (!category) category = entry.type === 'income' ? 'Other Income' : 'Other';
         if (entry.type === 'expense' && FT.Statements && typeof FT.Statements.normalizeCategory === 'function') category = FT.Statements.normalizeCategory(category, state);
         const existingCategory = (state.budget || []).find(function (x) { return x.name.toLowerCase() === category.toLowerCase(); }); if (existingCategory) category = existingCategory.name;
-        const tx = { id: 'import-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), date: date, type: entry.type, amount: entry.amount, category: category, accountId: accountId, note: note, tags: [], source: '', refId: '', paymentId: '', recurId: '', receipt: '', splitId: '' };
+        const tx = { id: 'import-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), date: date, type: entry.type, amount: entry.amount, category: category, fileCat: fileCat, accountId: accountId, note: note, tags: [], source: '', refId: '', paymentId: '', recurId: '', receipt: '', splitId: '' };
         const strict = keyFor(tx, false), loose = keyFor(tx, true), useLoose = !!cfg.looseMatch, key = useLoose ? 'L:' + loose : strict, allKey = useLoose ? 'L:' + loose : strict;
         statementMap.set(allKey, (statementMap.get(allKey) || 0) + 1);
         let available = dupMap.get(key) || 0;
@@ -177,26 +191,160 @@
   }
   function readFile(file) { if (/\.xls$/i.test(file.name) && !/\.xlsx$/i.test(file.name)) return Promise.reject(Error('Legacy .xls files are not supported. Save the statement as .xlsx or CSV.')); if (file.size > MAX_BYTES) return Promise.reject(Error('Files must be 5 MB or smaller.')); if (/\.xlsx$/i.test(file.name)) return file.arrayBuffer().then(parseXLSX); return file.text().then(parseCSV); }
   function columnOptions(headers, selected, sampleRows) { return '<option value="-1">— Not mapped —</option>' + headers.map(function (h, i) { const sample = (sampleRows || []).slice(0, 2).map(function (r) { return String(r[i] == null ? '' : r[i]).slice(0, 24); }).filter(Boolean).join(' / '); return '<option value="' + i + '" ' + (i === selected ? 'selected' : '') + '>' + FT.ui.esc((h || ('Column ' + (i + 1))) + (sample ? ' — ' + sample : '')) + '</option>'; }).join(''); }
+  function openMapWindow(options) {
+    options = options || {};
+    const host = document.getElementById('dialog-host');
+    if (!host) throw Error('Category mapping window is unavailable.');
+    const map = Object.assign({}, options.map || {});
+    const cats = (options.cats || []).filter(Boolean);
+    const state = FT.Storage.state;
+    let expenseRules = FT.Statements.editableRules(state,'expense').map(function (r) { return Object.assign({},r,{keywords:r.keywords?r.keywords.slice():null}); });
+    let incomeRules = FT.Statements.editableRules(state,'income').map(function (r) { return Object.assign({},r,{keywords:r.keywords?r.keywords.slice():null}); });
+    let remember = !!options.remember;
+    host.insertAdjacentHTML('beforeend','<dialog class="form-dialog map-window"><form class="form-body"><h2>Category mapping</h2>' +
+      '<div class="map-tabs" role="tablist"><button type="button" class="button secondary" data-map-tab="file">Your file</button><button type="button" class="button secondary" data-map-tab="saved">Saved mappings</button><button type="button" class="button secondary" data-map-tab="rules">Rules</button></div>' +
+      '<div data-map-pane="file"><div class="button-row"><button type="button" class="button secondary" id="map-suggest">Suggest</button><button type="button" class="button secondary" id="map-clear-file">Clear my mappings</button></div><div class="table-scroll"><table><thead><tr><th>File category</th><th>Import as</th></tr></thead><tbody id="map-file-rows"></tbody></table></div></div>' +
+      '<div data-map-pane="saved" hidden><div class="button-row"><button type="button" class="button secondary" id="map-add-row">+ Add mapping</button></div><div class="table-scroll"><table><thead><tr><th>From</th><th>To</th><th></th></tr></thead><tbody id="map-saved-rows"></tbody></table></div></div>' +
+      '<div data-map-pane="rules" hidden><label>Search rules<input type="search" id="map-rule-search"></label><div id="map-rules-expense"></div><div id="map-rules-income"></div><div class="button-row"><button type="button" class="button secondary" id="map-reset-expense">Reset expense rules</button><button type="button" class="button secondary" id="map-reset-income">Reset income rules</button></div><label>Try a description<input type="text" id="map-rule-test"></label><p id="map-rule-result"></p></div>' +
+      '<label><input type="checkbox" id="map-remember" '+(remember?'checked':'')+'> Remember these mappings</label>' +
+      '<p class="form-error" role="alert"></p><div class="form-actions"><button type="button" class="button secondary" id="map-cancel">Cancel</button><button type="submit" class="button primary" id="map-apply">Apply to this import / Save</button></div></form></dialog>');
+    const dialogs = host.querySelectorAll('dialog.map-window'), dialog = dialogs[dialogs.length-1], form = dialog.querySelector('form');
+    dialog.querySelector('#map-remember').checked = remember;
+
+    function fileRows() {
+      dialog.querySelector('#map-file-rows').innerHTML = cats.map(function (cat) {
+        const key = cat.toLowerCase();
+        return '<tr><td>'+FT.ui.esc(cat)+'</td><td><input type="text" data-map-file="'+FT.ui.esc(key)+'" value="'+FT.ui.esc(map[key]||'')+'"></td></tr>';
+      }).join('');
+    }
+    function savedRows() {
+      dialog.querySelector('#map-saved-rows').innerHTML = Object.keys(map).map(function (key) {
+        return '<tr><td><input type="text" data-map-from="'+FT.ui.esc(key)+'" value="'+FT.ui.esc(key)+'"></td><td><input type="text" data-map-to="'+FT.ui.esc(key)+'" value="'+FT.ui.esc(map[key]||'')+'"></td><td><button type="button" class="button secondary" data-map-remove="'+FT.ui.esc(key)+'">Remove</button></td></tr>';
+      }).join('');
+    }
+    function rulesRows() {
+      function renderRules(type, list) {
+        return '<h3>'+ (type==='expense'?'Expense rules':'Income rules') +'</h3>' +
+          list.map(function (rule,index) {
+            const fixed = rule.fixed ? ' <span>fixed</span>' : '';
+            const tags = (rule.edited?' <span>edited</span>':'')+(rule.builtin?'':' <span>yours</span>');
+            return '<div class="map-rule" data-rule-type="'+type+'" data-rule-index="'+index+'"><button type="button" data-rule-up="'+index+'">▲</button><button type="button" data-rule-down="'+index+'">▼</button>'+
+              '<input type="text" data-rule-category="'+index+'" value="'+FT.ui.esc(rule.category||'')+'" '+(rule.fixed?'disabled':'')+fixed+tags+'>'+
+              '<input type="text" data-rule-keywords="'+index+'" value="'+FT.ui.esc((rule.keywords||[]).join(', '))+'" placeholder="Comma-separated keywords">'+
+              '<label><input type="checkbox" data-rule-on="'+index+'" '+(!rule.off?'checked':'')+'> On</label><button type="button" data-rule-delete="'+index+'">✕</button></div>';
+          }).join('') +
+          '<div class="map-rule map-new-rule"><input type="text" data-new-category="'+type+'" placeholder="New category"><input type="text" data-new-keywords="'+type+'" placeholder="gym*, cult fit"><button type="button" data-add-rule="'+type+'">Add</button></div>';
+      }
+      dialog.querySelector('#map-rules-expense').innerHTML=renderRules('expense',expenseRules);
+      dialog.querySelector('#map-rules-income').innerHTML=renderRules('income',incomeRules);
+    }
+    function syncRulesFromDom(type) {
+      const list = type==='expense'?expenseRules:incomeRules;
+      dialog.querySelectorAll('[data-rule-type="'+type+'"] [data-rule-category]').forEach(function (input) {
+        const index=+input.dataset.ruleCategory; if (!list[index]) return; if (!list[index].fixed) list[index].category=input.value.trim();
+      });
+      dialog.querySelectorAll('[data-rule-type="'+type+'"] [data-rule-keywords]').forEach(function (input) {
+        const index=+input.dataset.ruleKeywords; if (!list[index]) return;
+        const words=input.value.split(',').map(function(x){return x.trim();}).filter(Boolean); list[index].keywords=words.length?words:null; list[index].edited=true;
+      });
+      dialog.querySelectorAll('[data-rule-type="'+type+'"] [data-rule-on]').forEach(function (input) { const index=+input.dataset.ruleOn;if(list[index])list[index].off=!input.checked; });
+    }
+    function testResult() {
+      syncRulesFromDom('expense');syncRulesFromDom('income');
+      const text=dialog.querySelector('#map-rule-test').value;
+      dialog.querySelector('#map-rule-result').textContent='Expense: '+(FT.Statements.testRules(expenseRules,'expense',text,FT.Storage.state)||'')+' · Income: '+(FT.Statements.testRules(incomeRules,'income',text,FT.Storage.state)||'');
+    }
+    dialog.querySelectorAll('[data-map-tab]').forEach(function(button){button.addEventListener('click',function(){
+      dialog.querySelectorAll('[data-map-pane]').forEach(function(pane){pane.hidden=pane.dataset.mapPane!==button.dataset.mapTab;});
+    });});
+    fileRows(); savedRows(); rulesRows();
+    dialog.querySelector('#map-suggest').addEventListener('click',function(){dialog.querySelectorAll('[data-map-file]').forEach(function(input){const cat=decodeURIComponent(input.dataset.mapFile);if(!input.value){input.value=FT.Statements.suggestMapping(cat,FT.Storage.state)||'';} });});
+    dialog.querySelector('#map-clear-file').addEventListener('click',function(){dialog.querySelectorAll('[data-map-file]').forEach(function(input){input.value='';});});
+    dialog.querySelector('#map-saved-rows').addEventListener('click',function(event){const button=event.target.closest('[data-map-remove]');if(!button)return;const key=button.dataset.mapRemove;delete map[key];savedRows();});
+    dialog.querySelector('#map-add-row').addEventListener('click',function(){const key='new '+Object.keys(map).length;map[key]='';savedRows();});
+    dialog.querySelector('#map-cancel').addEventListener('click',function(){dialog.close();});
+    dialog.querySelector('#map-rule-test').addEventListener('input',testResult);
+    dialog.querySelector('#map-rule-search').addEventListener('input',function(){const q=this.value.toLowerCase();dialog.querySelectorAll('.map-rule').forEach(function(row){row.hidden=!!q&&!row.textContent.toLowerCase().includes(q)&&!((row.querySelector('input')||{}).value||'').toLowerCase().includes(q);});});
+    function addRule(type) {
+      const list=type==='expense'?expenseRules:incomeRules,category=dialog.querySelector('[data-new-category="'+type+'"]').value.trim(),keywords=dialog.querySelector('[data-new-keywords="'+type+'"]').value.split(',').map(function(x){return x.trim();}).filter(Boolean);
+      if(category&&keywords.length)list.unshift({category:category,builtin:'',keywords:keywords,orig:'',edited:true,off:false,fixed:false});
+      rulesRows();
+    }
+    dialog.querySelector('#map-rules-expense').addEventListener('click',function(event){const button=event.target.closest('[data-add-rule]');if(button)addRule('expense');});
+    dialog.querySelector('#map-rules-income').addEventListener('click',function(event){const button=event.target.closest('[data-add-rule]');if(button)addRule('income');});
+    dialog.querySelector('#map-rules-expense').addEventListener('click',function(event){
+      const up=event.target.closest('[data-rule-up]'),down=event.target.closest('[data-rule-down]'),del=event.target.closest('[data-rule-delete]');
+      if(!up&&!down&&!del)return;const button=up||down||del,index=+(button.dataset.ruleUp||button.dataset.ruleDown||button.dataset.ruleDelete);
+      syncRulesFromDom('expense');
+      if(del){expenseRules.splice(index,1);}else if(up&&index>0){const x=expenseRules.splice(index,1)[0];expenseRules.splice(index-1,0,x);}else if(down&&index<expenseRules.length-1){const x=expenseRules.splice(index,1)[0];expenseRules.splice(index+1,0,x);}
+      rulesRows();
+    });
+    dialog.querySelector('#map-rules-income').addEventListener('click',function(event){
+      const up=event.target.closest('[data-rule-up]'),down=event.target.closest('[data-rule-down]'),del=event.target.closest('[data-rule-delete]');
+      if(!up&&!down&&!del)return;const button=up||down||del,index=+(button.dataset.ruleUp||button.dataset.ruleDown||button.dataset.ruleDelete);
+      syncRulesFromDom('income');
+      if(del){incomeRules.splice(index,1);}else if(up&&index>0){const x=incomeRules.splice(index,1)[0];incomeRules.splice(index-1,0,x);}else if(down&&index<incomeRules.length-1){const x=incomeRules.splice(index,1)[0];incomeRules.splice(index+1,0,x);}
+      rulesRows();
+    });
+    dialog.querySelector('#map-reset-expense').addEventListener('click',function(){expenseRules=FT.Statements.editableRules({budget:state.budget,settings:{}},'expense').map(function(r){return Object.assign({},r,{keywords:null});});rulesRows();});
+    dialog.querySelector('#map-reset-income').addEventListener('click',function(){incomeRules=FT.Statements.editableRules({budget:state.budget,settings:{}},'income').map(function(r){return Object.assign({},r,{keywords:null});});rulesRows();});
+    dialog.querySelector('.map-tabs').addEventListener('change',function(){});
+    form.addEventListener('submit',function(event){
+      event.preventDefault();
+      dialog.querySelectorAll('[data-map-file]').forEach(function(input){const key=input.dataset.mapFile, value=input.value.trim();if(value)map[key]=value;else delete map[key];});
+      dialog.querySelectorAll('[data-map-from]').forEach(function(input){const old=input.dataset.mapFrom,to=dialog.querySelector('[data-map-to="'+old+'"]').value.trim();delete map[old];if(input.value.trim()&&to)map[input.value.trim().toLowerCase()]=to;});
+      syncRulesFromDom('expense');syncRulesFromDom('income');
+      remember=dialog.querySelector('#map-remember').checked;
+      const expenseEdits=FT.Statements.buildRuleEdits(expenseRules,'expense'),incomeEdits=FT.Statements.buildRuleEdits(incomeRules,'income');
+      const ruleEdits={};
+      if(expenseEdits)ruleEdits.expense=expenseEdits.expense;if(incomeEdits)ruleEdits.income=incomeEdits.income;
+      if(typeof options.onApply==='function')options.onApply(map,remember,ruleEdits);
+      dialog.close();
+    });
+    if (typeof dialog.showModal==='function') dialog.showModal(); else dialog.setAttribute('open','');
+    return dialog;
+  }
   function showDialog(dialog) { if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', ''); }
   function closeDialog(dialog) { if (typeof dialog.close === 'function') dialog.close(); else dialog.removeAttribute('open'); }
   function openMapper(matrix, options) {
     options = options || {}; const table = options.table || findTable(matrix), headers = table.headers, rows = table.rows, guessed = guess(table.matrix || matrix), host = document.getElementById('dialog-host'); if (!host) throw Error('Import dialog is unavailable.');
     const accounts = FT.Accounts && FT.Accounts.options ? FT.Accounts.options(FT.Storage.state, { none: 'No account', cards: true }) : [], names = ['dateCol','descriptionCol','debitCol','creditCol','amountCol','typeCol','categoryCol','balanceCol'];
+    let currentMap = Object.assign({}, (FT.Storage.state.settings && FT.Storage.state.settings.categoryMap) || {});
     const labels = { dateCol:'Transaction date',descriptionCol:'Description / note',debitCol:'Debit / withdrawal',creditCol:'Credit / deposit',amountCol:'Amount',typeCol:'Type',categoryCol:'Category',balanceCol:'Balance' };
     const fields = names.map(function (key) { return '<label>' + labels[key] + '<select data-map="' + key + '">' + columnOptions(headers, guessed[key], rows) + '</select></label>'; }).join('');
-    host.innerHTML = '<dialog class="form-dialog importer-dialog"><form class="form-body"><h2>Import bank statement</h2><p>' + (guessed.preset ? 'Detected ' + FT.ui.esc(guessed.preset) + ' statement. ' : '') + (table.skipped ? table.skipped + ' preamble line(s) skipped. ' : '') + 'Review every column before importing.</p><label><input type="checkbox" id="import-first-row" checked> First row has column names</label><div class="importer-mapping">' + fields + '</div><label>Date format <select id="import-date-format"><option value="DMY">Day / month / year</option><option value="MDY">Month / day / year</option></select></label><label>Transaction type <select id="import-mode"><option value="expense">Expense for all rows</option><option value="income">Income for all rows</option><option value="sign">Use amount sign</option><option value="column">Use type column</option><option value="split">Separate debit and credit columns</option><option value="suffix">Dr / Cr suffix</option></select></label><label>Account <select id="import-account"><option value="">No account</option>' + accounts.map(function (a) { return '<option value="' + FT.ui.esc(a.value) + '">' + FT.ui.esc(a.label) + '</option>'; }).join('') + '</select></label><div class="importer-checks"><label><input type="checkbox" id="import-skip" checked> Skip existing rows</label><label><input type="checkbox" id="import-loose"> Match by date, type and amount only</label><label><input type="checkbox" id="import-guess" checked> Guess categories</label><label><input type="checkbox" id="import-create-cats"> Add unknown expense categories to budget (₹0)</label><label><input type="checkbox" id="import-adjust"> Also change the account balance</label></div><div id="import-summary" aria-live="polite"></div><div id="import-compared"></div><h3>Preview</h3><div class="table-scroll" id="import-preview"></div><p class="form-error" id="import-error" role="alert"></p><div class="form-actions"><button type="button" class="button secondary" data-cancel>Cancel</button><button type="submit" class="button primary">Import</button></div></form></dialog>';
+    host.innerHTML = '<dialog class="form-dialog importer-dialog"><form class="form-body"><h2>Import bank statement</h2><p>' + (guessed.preset ? 'Detected ' + FT.ui.esc(guessed.preset) + ' statement. ' : '') + (table.skipped ? table.skipped + ' preamble line(s) skipped. ' : '') + 'Review every column before importing.</p><label><input type="checkbox" id="import-first-row" checked> First row has column names</label><div class="importer-mapping">' + fields + '</div><label>Date format <select id="import-date-format"><option value="DMY">Day / month / year</option><option value="MDY">Month / day / year</option></select></label><label>Transaction type <select id="import-mode"><option value="expense">Expense for all rows</option><option value="income">Income for all rows</option><option value="sign">Use amount sign</option><option value="column">Use type column</option><option value="split">Separate debit and credit columns</option><option value="suffix">Dr / Cr suffix</option></select></label><label>Account <select id="import-account"><option value="">No account</option>' + accounts.map(function (a) { return '<option value="' + FT.ui.esc(a.value) + '">' + FT.ui.esc(a.label) + '</option>'; }).join('') + '</select></label><div class="importer-checks"><label><input type="checkbox" id="import-skip" checked> Skip existing rows</label><label><input type="checkbox" id="import-loose"> Match by date, type and amount only</label><label><input type="checkbox" id="import-guess" checked> Guess categories</label><label><input type="checkbox" id="import-create-cats"> Add unknown expense categories to budget (₹0)</label><label><input type="checkbox" id="import-adjust"> Also change the account balance</label></div><div id="import-category-map"><span id="import-map-summary"></span> <button type="button" class="button secondary" id="import-map-button">Category mapping…</button></div><div id="import-summary" aria-live="polite"></div><div id="import-compared"></div><h3>Preview</h3><div class="table-scroll" id="import-preview"></div><p class="form-error" id="import-error" role="alert"></p><div class="form-actions"><button type="button" class="button secondary" data-cancel>Cancel</button><button type="submit" class="button primary">Import</button></div></form></dialog>';
     const dialog = host.querySelector('dialog'), form = dialog.querySelector('form');
     names.forEach(function (key) { const select = dialog.querySelector('[data-map="' + key + '"]'); select.value = String(guessed[key] == null ? -1 : guessed[key]); });
     dialog.querySelector('#import-mode').value = guessed.mode; dialog.querySelector('[data-cancel]').onclick = function () { closeDialog(dialog); };
-    function currentCfg() { const firstRow = dialog.querySelector('#import-first-row').checked, cfg = { headers: headers, rows: firstRow ? rows : [headers].concat(rows), dataIncludesHeader: !firstRow, dateFormat: dialog.querySelector('#import-date-format').value, mode: dialog.querySelector('#import-mode').value, accountId: dialog.querySelector('#import-account').value, skipDuplicates: dialog.querySelector('#import-skip').checked, looseMatch: dialog.querySelector('#import-loose').checked, guessCategories: dialog.querySelector('#import-guess').checked, purposeCol: guessed.purposeCol }; names.forEach(function (key) { cfg[key] = +dialog.querySelector('[data-map="' + key + '"]').value; }); return cfg; }
+    function currentCfg() { const firstRow = dialog.querySelector('#import-first-row').checked, cfg = { headers: headers, rows: firstRow ? rows : [headers].concat(rows), dataIncludesHeader: !firstRow, dateFormat: dialog.querySelector('#import-date-format').value, mode: dialog.querySelector('#import-mode').value, accountId: dialog.querySelector('#import-account').value, skipDuplicates: dialog.querySelector('#import-skip').checked, looseMatch: dialog.querySelector('#import-loose').checked, guessCategories: dialog.querySelector('#import-guess').checked, purposeCol: guessed.purposeCol, catMap: currentMap }; names.forEach(function (key) { cfg[key] = +dialog.querySelector('[data-map="' + key + '"]').value; }); return cfg; }
     function update() {
       const result = buildRows(currentCfg(), rows, FT.Storage.state), summary = dialog.querySelector('#import-summary'), preview = dialog.querySelector('#import-preview'), compared = dialog.querySelector('#import-compared');
       summary.textContent = result.rows.length + ' rows ready · ' + result.dups.length + ' duplicates skipped · ' + result.invalid.length + ' unreadable rows';
+      const categoryCol = +dialog.querySelector('[data-map="categoryCol"]').value;
+      const cats = categoryCol >= 0 ? Array.from(new Set(rows.map(function(row){return String(row[categoryCol]||'').trim();}).filter(Boolean))) : [];
+      const mappedCount = cats.filter(function(cat){return !!currentMap[cat.toLowerCase()] ;}).length;
+      const newCount = cats.filter(function(cat){
+        const to = currentMap[cat.toLowerCase()] || (FT.Statements.suggestMapping?FT.Statements.suggestMapping(cat,FT.Storage.state):'');
+        return !to || (!(FT.Storage.state.budget||[]).some(function(line){return String(line.name||'').toLowerCase()===String(to).toLowerCase();}) && ['EMI','SIP','Card Payment','Transfer','Balance Adjustment','Other'].indexOf(to)<0);
+      }).length;
+      dialog.querySelector('#import-map-summary').textContent = cats.length+' categories · '+mappedCount+' mapped · '+newCount+' would be new';
       preview.innerHTML = '<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Amount</th><th>Description</th></tr></thead><tbody>' + result.rows.slice(0, 6).map(function (x) { return '<tr><td>' + FT.ui.esc(x.date) + '</td><td>' + FT.ui.esc(x.type) + '</td><td>' + FT.ui.esc(x.category) + '</td><td>' + FT.ui.fmt(x.amount) + '</td><td>' + FT.ui.esc(x.note) + '</td></tr>'; }).join('') + '</tbody></table>';
       if (!currentCfg().accountId) { compared.textContent = ''; return; }
       const account = FT.Accounts && FT.Accounts.findTarget ? FT.Accounts.findTarget(FT.Storage.state, currentCfg().accountId) : null, card = account && account.kind === 'card', gapAmount = result.rows.reduce(function (s, x) { return s + (x.type === 'income' ? x.amount : -x.amount) * (card ? -1 : 1); }, 0), currentBalance = account ? Number(card ? account.obj.outstanding : account.obj.balance) || 0 : 0;
       compared.innerHTML = '<h3>Compared with ' + FT.ui.esc(account ? account.name : 'selected account') + '</h3><p>' + result.rows.length + ' statement row(s) not yet recorded; ' + result.appOnly.length + ' recorded transaction(s) not on the statement (' + FT.ui.fmt(result.appOnly.reduce(function (s, x) { return s + (x.type === 'income' ? x.amount : -x.amount); }, 0)) + ').</p>' + (result.appOnly.length ? '<ul>' + result.appOnly.slice(0, 3).map(function (x) { return '<li>' + FT.ui.esc(x.date + ' · ' + x.type + ' · ' + (x.note || x.category)) + ' · ' + FT.ui.fmt(x.amount) + '</li>'; }).join('') + '</ul>' : '') + (result.closing ? '<p>Statement closing balance: ' + FT.ui.fmt(result.closing.balance) + ' (' + FT.ui.esc(result.closing.date) + '). Current recorded balance: ' + FT.ui.fmt(currentBalance) + '. Expected after importing new rows: ' + FT.ui.fmt(currentBalance + gapAmount) + '. Remaining gap: ' + FT.ui.fmt(result.closing.balance - (currentBalance + gapAmount)) + '.</p>' : '') + (FT.Statements ? '<label><input type="checkbox" id="import-reconcile"> Open reconcile dialog after import</label>' : '');
     }
+    dialog.querySelector('#import-map-button').addEventListener('click',function(){
+      const categoryCol=+dialog.querySelector('[data-map="categoryCol"]').value;
+      const cats=categoryCol>=0?Array.from(new Set(rows.map(function(row){return String(row[categoryCol]||'').trim();}).filter(Boolean))):[];
+      openMapWindow({cats:cats,map:currentMap,remember:!!(FT.Storage.state.settings&&FT.Storage.state.settings.categoryMap),onApply:function(map,remember,ruleEdits){
+        currentMap=map;
+        FT.Storage.commit(function(state){
+          if(remember)state.settings.categoryMap=Object.assign({},map);else delete state.settings.categoryMap;
+          if(ruleEdits&&Object.keys(ruleEdits).length)state.settings.ruleEdits=Object.assign({},ruleEdits);else delete state.settings.ruleEdits;
+        },{noUndo:true});
+        update();
+      }});
+    });
     dialog.addEventListener('input', update); dialog.addEventListener('change', update); update();
     form.onsubmit = function (event) { event.preventDefault(); const cfg = currentCfg(), result = buildRows(cfg, rows, FT.Storage.state); try { FT.Storage.commit(function (state) {
       const categorySet = new Set((state.budget || []).map(function (x) { return x.name.toLowerCase(); }));
@@ -228,5 +376,5 @@
     dialog.querySelector('#price-symbol').value = String(symbolCol); dialog.querySelector('#price-value').value = String(priceCol); dialog.addEventListener('change', draw); draw(); dialog.querySelector('[data-cancel]').onclick = function () { closeDialog(dialog); }; form.onsubmit = function (e) { e.preventDefault(); const si = +dialog.querySelector('#price-symbol').value, pi = +dialog.querySelector('#price-value').value, date = todayKey(); FT.Storage.commit(function (s) { rows.forEach(function (r) { const symbol = normSymbol(r[si]), price = parseAmount(r[pi]), holding = s.investments.find(function (x) { return x.type === 'stock' && normSymbol(x.symbol) === symbol; }); if (holding && Number.isFinite(price) && price > 0) { holding.currentPrice = price; holding.priceDate = date; } }); }); closeDialog(dialog); };
     showDialog(dialog); return dialog;
   }
-  FT.Importer = { start: start, startPrices: startPrices, parseCSV: parseCSV, parseXLSX: parseXLSX, parseDate: parseDate, parseAmount: parseAmount, normSymbol: normSymbol, findTable: findTable, guess: guess, buildRows: buildRows, detectPreset: detectPreset, openMapper: openMapper };
+  FT.Importer = { start: start, startPrices: startPrices, parseCSV: parseCSV, parseXLSX: parseXLSX, parseDate: parseDate, parseAmount: parseAmount, normSymbol: normSymbol, findTable: findTable, guess: guess, buildRows: buildRows, detectPreset: detectPreset, openMapper: openMapper, openMapWindow: openMapWindow, suggestMapping: function (name, state) { return FT.Statements && typeof FT.Statements.suggestMapping === 'function' ? FT.Statements.suggestMapping(name, state || FT.Storage.state) : ''; } };
 }());
