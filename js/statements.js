@@ -448,9 +448,10 @@
       '</select></label><label><input type="checkbox" id="sms-adjust" checked> Also change account balances</label>' +
       '<label><input type="checkbox" id="sms-guess" checked> Guess categories</label>' +
       '<label><input type="checkbox" id="sms-duplicates" checked> Untick duplicate transactions</label>' +
-      '<label><input type="checkbox" id="sms-reconcile"> Check balance after import</label></div>' +
+      '<label><input type="checkbox" id="sms-reconcile"> Check balance after import</label>' +
+      '<label><input type="checkbox" id="sms-link-rows" checked> Link to my loans, cards, other accounts, SIPs, insurance and bills</label></div>' +
       '<p id="sms-skipped" class="form-hint"></p><p id="sms-latest-balance"></p>' +
-      '<div class="table-scroll"><table><thead><tr><th>Include</th><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Amount</th><th>Account</th></tr></thead><tbody id="sms-preview"></tbody></table></div>' +
+      '<div class="table-scroll"><table><thead><tr><th>Include</th><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Amount</th><th>Account</th><th>Link to</th></tr></thead><tbody id="sms-preview"></tbody></table></div>' +
       '<p class="form-error" id="sms-error" role="alert"></p>' +
       '<div class="form-actions"><button type="button" class="button secondary" id="sms-cancel">Cancel</button><button type="submit" class="button primary">Import</button></div></form></dialog>';
     const dialog = host.querySelector('dialog'), form = dialog.querySelector('form');
@@ -462,36 +463,44 @@
       let latest = 0;
       const counts = new Map();
       (FT.Storage.state.expenses || []).forEach(function (tx) {
-        const key = [tx.date,tx.type,Number(tx.amount).toFixed(2),tx.accountId||''].join('|');
-        counts.set(key,(counts.get(key)||0)+1);
+        if (tx.type==='transfer') {
+          if(tx.accountId){const key=['expense',tx.date,'expense',Number(tx.amount).toFixed(2),tx.accountId||''].join('|');counts.set(key,(counts.get(key)||0)+1);}
+          if(tx.toId){const key=['income',tx.date,'income',Number(tx.amount).toFixed(2),tx.toId||''].join('|');counts.set(key,(counts.get(key)||0)+1);}
+        } else {
+          const key=[tx.type,tx.date,tx.type,Number(tx.amount).toFixed(2),tx.accountId||''].join('|');counts.set(key,(counts.get(key)||0)+1);
+        }
       });
-      parsed.items.forEach(function (item) {
+      parsed.items.forEach(function (item,index) {
+        item.src=index;
         const match = item.last4 ? findByLast4(FT.Storage.state,item.last4) : null;
         item.accountId = match ? match.id : defaultAccount;
         item.category = '';
         if (dialog.querySelector('#sms-guess').checked) item.category = suggestCategory(item.note,item.type,FT.Storage.state);
         if (!item.category) item.category = item.type === 'income' ? 'Other Income' : 'Other';
         item.category = normalizeCategory(item.category,FT.Storage.state);
+        if (FT.Links && dialog.querySelector('#sms-link-rows').checked) item.link=FT.Links.suggest(FT.Storage.state,item);
         if (item.balance) latest = item.balance;
       });
+      if (FT.Links) FT.Links.pairBatch(parsed.items);
       dialog.querySelector('#sms-skipped').textContent = parsed.skipped.length ? parsed.skipped.length + ' ignored message(s): OTP, no amount, or unreadable alert.' : '';
       dialog.querySelector('#sms-latest-balance').textContent = latest ? 'Latest available balance mentioned: ' + FT.ui.fmt(latest) : '';
       dialog.querySelector('#sms-preview').innerHTML = parsed.items.map(function (item,index) {
-        const key = [item.date,item.type,Number(item.amount).toFixed(2),item.accountId||''].join('|');
+        const key = [item.type,item.date,item.type,Number(item.amount).toFixed(2),item.accountId||''].join('|');
         const available = counts.get(key)||0;
         const isDuplicate = available > 0;
         if (isDuplicate) counts.set(key,available-1);
-        const unchecked = dialog.querySelector('#sms-duplicates').checked && isDuplicate;
+        const unchecked = (dialog.querySelector('#sms-duplicates').checked && isDuplicate) || item.paired;
         return '<tr><td><input type="checkbox" data-sms-include="'+index+'" '+(!unchecked?'checked':'')+'></td>' +
           '<td><input type="date" data-sms-date="'+index+'" value="'+FT.ui.esc(item.date)+'"></td>' +
           '<td><select data-sms-type="'+index+'"><option value="expense" '+(item.type==='expense'?'selected':'')+'>Expense</option><option value="income" '+(item.type==='income'?'selected':'')+'>Income</option></select></td>' +
           '<td><input type="text" data-sms-note="'+index+'" value="'+FT.ui.esc(item.note)+'"></td>' +
           '<td><input type="text" data-sms-category="'+index+'" value="'+FT.ui.esc(item.category)+'"></td>' +
           '<td><input type="number" min="0.01" step="0.01" data-sms-amount="'+index+'" value="'+item.amount+'"></td>' +
-          '<td><select data-sms-account="'+index+'">'+accountOptions.map(function (option) { return '<option value="'+FT.ui.esc(option.value)+'" '+(option.value===item.accountId?'selected':'')+'>'+FT.ui.esc(option.label)+'</option>'; }).join('')+'</select></td></tr>';
+          '<td><select data-sms-account="'+index+'">'+accountOptions.map(function (option) { return '<option value="'+FT.ui.esc(option.value)+'" '+(option.value===item.accountId?'selected':'')+'>'+FT.ui.esc(option.label)+'</option>'; }).join('')+'</select></td>'+
+          '<td><select data-sms-link="'+index+'"><option value="">— none —</option>'+((FT.Links&&dialog.querySelector('#sms-link-rows').checked)?FT.Links.options(FT.Storage.state,item).map(function(option){return '<option value="'+FT.ui.esc(option.value)+'" '+(item.link&&item.link.key===option.value?'selected':'')+'>'+FT.ui.esc((item.link&&item.link.sure?'Sure: ':'Possible: ')+option.label)+'</option>';}).join(''):'')+'</select></td></tr>';
       }).join('');
     }
-    ['sms-text','sms-default-account','sms-duplicates','sms-guess'].forEach(function (id) {
+    ['sms-text','sms-default-account','sms-duplicates','sms-guess','sms-link-rows'].forEach(function (id) {
       dialog.querySelector('#'+id).addEventListener(id === 'sms-text' ? 'input' : 'change',draw);
     });
     dialog.querySelector('#sms-cancel').addEventListener('click',function(){dialog.close();});
@@ -503,6 +512,7 @@
           const categorySet = new Set((state.budget||[]).map(function(x){return String(x.name||'').toLowerCase();}));
           parsed.items.forEach(function(item,index){
             if (!dialog.querySelector('[data-sms-include="'+index+'"]').checked) return;
+            if (item.paired && item.type==='income') return;
             const date = dialog.querySelector('[data-sms-date="'+index+'"]').value || item.date;
             const type = dialog.querySelector('[data-sms-type="'+index+'"]').value;
             const note = dialog.querySelector('[data-sms-note="'+index+'"]').value.trim();
@@ -510,6 +520,16 @@
             const amount = Number(dialog.querySelector('[data-sms-amount="'+index+'"]').value);
             const accountId = dialog.querySelector('[data-sms-account="'+index+'"]').value;
             if (!Number.isFinite(amount) || amount <= 0) return;
+            let linkHandled=false;
+            if(dialog.querySelector('#sms-link-rows').checked&&FT.Links){
+              let linkKey=dialog.querySelector('[data-sms-link="'+index+'"]')?dialog.querySelector('[data-sms-link="'+index+'"]').value:'';
+              if(!linkKey&&item.pairKey)linkKey=item.pairKey;
+              if(linkKey){
+                const link=FT.Links.resolve(state,{date:date,type:type,amount:amount,note:note,accountId:accountId},linkKey);
+                if(link)linkHandled=FT.Links.apply(state,{date:date,type:type,amount:amount,note:note,accountId:accountId},link,{accountId:accountId,adjust:dialog.querySelector('#sms-adjust').checked,applyLinks:true});
+              }
+            }
+            if(linkHandled){count++;return;}
             category = type === 'expense' ? normalizeCategory(category,state) : category;
             if (!category) category = type === 'income' ? 'Other Income' : 'Other';
             if (type === 'expense' && isSystemCategory(category) === false &&
