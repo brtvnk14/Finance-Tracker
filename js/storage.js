@@ -121,6 +121,12 @@
       snapshots: keep('snapshots', d.snapshots, function (item) { return isPlainObject(item) && !!isoDate(item.date); }, report).map(function (item) { return { date: isoDate(item.date), debt: number(item.debt, 0), assets: number(item.assets, 0), netWorth: number(item.netWorth, -Number.MAX_SAFE_INTEGER) }; })
     };
 
+    if (isPlainObject(result.settings.statementReminder)) {
+      const reminder = result.settings.statementReminder;
+      result.settings.statementReminder = { enabled: boolean(reminder.enabled, false), day: integer(reminder.day, 1, 28, 1) };
+    } else if (result.settings.statementReminder != null) delete result.settings.statementReminder;
+    if (result.settings.lastStatementImport != null) result.settings.lastStatementImport = isoDate(result.settings.lastStatementImport);
+
     if (result.accounts.length === 0 && d.savingsAccount != null && Number.isFinite(Number(d.savingsAccount))) {
       result.accounts.push({ id: uid('acct'), name: 'Savings Account', bank: '', type: 'savings', last4: '', balance: Number(d.savingsAccount), reconciledOn: '' });
     }
