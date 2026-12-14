@@ -200,6 +200,31 @@
       const normalized=FT.Storage.normalize(FT.Storage.state);eq(normalized.accounts[0].reconciledOn,'2026-12-14');eq(normalized.settings.statementReminder.day,28);
     }finally{FT.Storage.commit(function(){return original;},{noUndo:true});}
   });
+  test('SMS parser handles HDFC, SBI, card and INR alerts',function(){
+    const hdfc=FT.Statements.parseSms('Rs.1250.50 debited from A/c XX1234 at Swiggy on 05-12-26. AvlBal Rs.9000. Ref 123456','2026-12-14');
+    eq(hdfc.items.length,1);eq(hdfc.items[0].type,'expense');eq(hdfc.items[0].amount,1250.5);eq(hdfc.items[0].date,'2026-12-05');eq(hdfc.items[0].last4,'1234');eq(hdfc.items[0].balance,9000);ok(hdfc.items[0].note.includes('Swiggy'));ok(hdfc.items[0].note.includes('Ref 123456'));
+    const sbi=FT.Statements.parseSms('INR 5000 credited to Acct XX5678 on 05/12/2026 from salary company, Available Balance INR 25000','2026-12-14');
+    eq(sbi.items[0].type,'income');eq(sbi.items[0].amount,5000);eq(sbi.items[0].date,'2026-12-05');eq(sbi.items[0].last4,'5678');eq(sbi.items[0].balance,25000);
+    const four=FT.Statements.parseSms('₹799 spent on credit card ending 2468 on 05-Dec-26. Available balance ₹4500\n₹1200 received on 5 Dec 2026 via VPA shop@upi Ref:ABC123. AvlBal INR 5700','2026-12-14');
+    eq(four.items.length,2);eq(four.items[0].date,'2026-12-05');eq(four.items[0].last4,'2468');eq(four.items[1].date,'2026-12-05');ok(four.items[1].note.includes('shop@upi'));ok(four.items[1].note.includes('Ref ABC123'));
+    const month=FT.Statements.parseSms('05Dec26 Rs 300 debited','2026-12-14');eq(month.items[0].date,'2026-12-05');
+    const blocks=FT.Statements.parseSms('OTP 1234 for Rs.500\n\nRs 100 paid at Store\nno amount here','2026-12-14');eq(blocks.items.length,1);eq(blocks.skipped.length,2);
+    const state={accounts:[{id:'a',name:'Salary',last4:'1234'},{id:'b',name:'Savings',last4:'5678'}],cards:[{id:'c',name:'Card',last4:'2468'}]};
+    eq(FT.Statements.findByLast4(state,'123').id,'a');eq(FT.Statements.findByLast4(state,'2468').kind,'card');eq(FT.Statements.findByLast4(state,'12'),null);
+  });
+  test('Paste SMS dialog fills rows, adjusts balances and flags repeat paste',function(){
+    const original=JSON.parse(JSON.stringify(FT.Storage.state)),proto=window.HTMLDialogElement&&HTMLDialogElement.prototype,show=proto&&proto.showModal,close=proto&&proto.close;
+    if(proto){proto.showModal=function(){this.setAttribute('open','');};proto.close=function(){this.removeAttribute('open');};}
+    try{
+      FT.Storage.commit(function(s){s.accounts=[{id:'a',name:'Salary',bank:'HDFC',type:'salary',last4:'1234',balance:10000,reconciledOn:''},{id:'b',name:'Savings',bank:'SBI',type:'savings',last4:'5678',balance:5000,reconciledOn:''}];s.cards=[];s.expenses=[];s.budget=[];},{noUndo:true});
+      const dialog=FT.Statements.openSms();dialog.querySelector('#sms-text').value='Rs 250 debited from A/c XX1234 at BigBasket on 14-12-2026. AvlBal Rs 9750';dialog.querySelector('#sms-text').dispatchEvent(new Event('input',{bubbles:true}));
+      eq(dialog.querySelectorAll('#sms-preview tr').length,1);ok(dialog.querySelector('[data-sms-note="0"]').value.includes('BigBasket'));dialog.querySelector('#sms-default-account').value='a';dialog.querySelector('#sms-default-account').dispatchEvent(new Event('change',{bubbles:true}));
+      dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+      eq(FT.Storage.state.accounts[0].balance,9750);eq(FT.Storage.state.expenses.length,1);ok(FT.Storage.state.expenses[0].category==='Groceries'||FT.Storage.state.expenses[0].category==='Other');
+      const repeat=FT.Statements.openSms();repeat.querySelector('#sms-text').value='Rs 250 debited from A/c XX1234 at BigBasket on 14-12-2026. AvlBal Rs 9750';repeat.querySelector('#sms-text').dispatchEvent(new Event('input',{bubbles:true}));
+      eq(repeat.querySelector('[data-sms-include="0"]').checked,false);
+    }finally{FT.Storage.commit(function(){return original;},{noUndo:true});if(proto){proto.showModal=show;proto.close=close;}}
+  });
   testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
     const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');
     FT.App.navigate('data'); ['Profiles','Backup and restore','Automatic backup','Passcode lock','Storage','Charts','Offline mode','Reset'].forEach(function(label){ok(root.textContent.includes(label),'missing '+label+' panel');});
