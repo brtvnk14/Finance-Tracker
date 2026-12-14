@@ -201,6 +201,224 @@
     return tx;
   }
 
+  function splitSms(text) {
+    const input = String(text == null ? '' : text).replace(/\r/g, '').trim();
+    if (!input) return [];
+    const blankParts = input.split(/\n\s*\n+/).map(function (part) { return part.trim(); }).filter(Boolean);
+    if (blankParts.length > 1) return blankParts.reduce(function (out, part) {
+      return out.concat(part.split('\n').map(function (line) { return line.trim(); }).filter(Boolean));
+    }, []);
+    const lines = input.split('\n').map(function (line) { return line.trim(); }).filter(Boolean);
+    const directionLines = lines.filter(function (line) { return /\b(debited|spent|withdrawn|paid|purchase|sent|credited|received|deposited|refund)\b/i.test(line) || /\b(?:dr|cr)\b/i.test(line); });
+    return directionLines.length > 1 ? directionLines : (lines.length > 1 ? lines : [input]);
+  }
+
+  function validDate(year, month, day) {
+    if (year < 100) year += 2000;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
+    return year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+  }
+
+  function parseSmsDate(text, today) {
+    const fallback = /^\d{4}-\d{2}-\d{2}$/.test(String(today || '').trim()) ? String(today).trim() : new Date().toISOString().slice(0, 10);
+    let match = /\b(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})\b/.exec(text);
+    if (match) {
+      let y = +match[3], m = +match[2], d = +match[1];
+      if (+match[2] > 12 && +match[1] <= 12) { d = +match[2]; m = +match[1]; }
+      if (y < 100) y += 2000;
+      const date = validDate(y, m, d); if (date) return date;
+    }
+    match = /\b(\d{1,2})[-\s]?([A-Za-z]{3})[-\s]?(\d{2,4})\b/.exec(text);
+    if (match) {
+      const names = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+      const month = names.indexOf(match[2].toLowerCase()) + 1;
+      let y = +match[3]; if (y < 100) y += 2000;
+      const date = validDate(y, month, +match[1]); if (date) return date;
+    }
+    match = /\b(\d{1,2})\s+([A-Za-z]{3,})[,\s]+(\d{2,4})\b/.exec(text);
+    if (match) {
+      const names = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+      const month = names.indexOf(match[2].toLowerCase().slice(0, 3)) + 1;
+      let y = +match[3]; if (y < 100) y += 2000;
+      const date = validDate(y, month, +match[1]); if (date) return date;
+    }
+    return fallback;
+  }
+
+  function parseSmsAmount(text) {
+    const re = /(?:rs\.?|inr|₹)\s*(?:[,0-9]*\.\d+|[\d,]+)/ig;
+    let match, candidates = [];
+    while ((match = re.exec(text))) {
+      const before = text.slice(Math.max(0, match.index - 25), match.index).toLowerCase();
+      if (/\b(?:balance|limit|available|avail|limit)\b/.test(before)) continue;
+      const raw = match[0].replace(/(?:rs\.?|inr|₹)/ig, '').replace(/,/g, '').trim();
+      const amount = Number(raw);
+      if (Number.isFinite(amount) && amount > 0) candidates.push(amount);
+    }
+    return candidates[0] || 0;
+  }
+
+  function parseSmsBalance(text) {
+    const match = /\b(?:available|avl|current|bal(?:ance)?)[\s:=-]*(?:rs\.?|inr|₹)?\s*(?:[A-Za-z]*\s*)?([₹RsINR.\s]*[\d,]+(?:\.\d+)?) /i.exec(text);
+    if (!match) {
+      const simple = /(?:available balance|avl bal|balance|bal)\s*(?:is|:|=|-)?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d+)?)/i.exec(text);
+      if (simple) return Number(simple[1].replace(/,/g,'')) || 0;
+      return 0;
+    }
+    return Number(String(match[1]).replace(/[₹RsINR,\s]/ig,'').replace(/^\./,'')) || 0;
+  }
+
+  function parseSms(text, today) {
+    const items = [], skipped = [];
+    splitSms(text).forEach(function (message) {
+      const raw = String(message).trim();
+      if (!raw) return;
+      if (/otp|one time password|never share|verification code/i.test(raw)) { skipped.push(raw); return; }
+      if (!/(?:rs\.?|inr|₹)\s*(?:[\d,]+(?:\.\d+)?)/i.test(raw)) { skipped.push(raw); return; }
+      const amount = parseSmsAmount(raw);
+      if (!amount) { skipped.push(raw); return; }
+      const debitRe = /\b(debited|spent|withdrawn|paid|purchase|sent)\b/i;
+      const creditRe = /\b(credited|received|deposited|refund)\b/i;
+      const debitMatch = debitRe.exec(raw), creditMatch = creditRe.exec(raw);
+      let type = '';
+      if (debitMatch && (!creditMatch || debitMatch.index < creditMatch.index)) type = 'expense';
+      else if (creditMatch) type = 'income';
+      else if (/\b(debit|dr)\b/i.test(raw)) type = 'expense';
+      else if (/\b(credit|cr)\b/i.test(raw) && !/\b(?:debit|credit)\s+card\b/i.test(raw)) type = 'income';
+      if (!type) { skipped.push(raw); return; }
+
+      let last4 = '';
+      let match = /(?:a\/c|acct|account|card)\s*(?:no\.?|number)?\s*(?:ending\s*)?(?:xx|x|\*)*[- ]*(\d{3,4})/i.exec(raw);
+      if (!match) match = /(?:a\/c|acct|account|card)[^0-9]{0,20}(?:xx|x|\*)*[ -]*(\d{3,4})/i.exec(raw);
+      if (match) last4 = match[1];
+
+      let note = '';
+      match = /\bvpa\s+([a-z0-9._-]+@[a-z0-9.-]+)/i.exec(raw);
+      if (match) note = match[1];
+      if (!note) match = /\b(?:trf to|transfer to|paid to|from|at)\s+([^.;,\n]+?)(?=\s+(?:on|for|ref|via|rs|inr|₹|avail|balance)|[.;,\n]|$)/i.exec(raw);
+      if (match) note = match[1].trim().replace(/\b(?:rs|inr|₹)\b.*$/i,'').trim();
+      if (!note) match = /\binfo[-:\s]+([^.;,\n]{1,40})/i.exec(raw);
+      if (match) note = match[1].trim();
+      if (!note) note = 'SMS: ' + raw.replace(/\s+/g,' ').slice(0,40);
+      const ref = /\bref(?:erence)?(?:\s*no\.?)?\s*[:#-]?\s*(\w+)/i.exec(raw);
+      if (ref) note += ' (Ref ' + ref[1] + ')';
+
+      items.push({ type: type, amount: amount, date: parseSmsDate(raw, today), note: note, last4: last4, balance: parseSmsBalance(raw), raw: raw });
+    });
+    return { items: items, skipped: skipped };
+  }
+
+  function findByLast4(state, last4) {
+    const digits = String(last4 == null ? '' : last4).replace(/\D/g,'');
+    if (digits.length < 3) return null;
+    const accounts = (state.accounts || []).concat((state.cards || []).map(function (card) { return Object.assign({}, card, { kind: 'card' }); }));
+    for (let i = 0; i < accounts.length; i++) {
+      const targetDigits = String(accounts[i].last4 || '').replace(/\D/g,'');
+      if (targetDigits && (targetDigits.indexOf(digits) >= 0 || digits.indexOf(targetDigits) >= 0)) return { kind: accounts[i].kind || 'account', id: accounts[i].id, name: accounts[i].name };
+    }
+    return null;
+  }
+
+  function openSms() {
+    const host = document.getElementById('dialog-host');
+    if (!host) throw Error('Paste SMS dialog is unavailable.');
+    host.innerHTML = '<dialog class="form-dialog sms-dialog"><form class="form-body"><h2>Paste bank SMS</h2>' +
+      '<label>Bank alert messages<textarea id="sms-text" rows="8" placeholder="Paste one or more bank SMS messages"></textarea></label>' +
+      '<div class="sms-options"><label>Default account<select id="sms-default-account">' +
+      '<option value="">No account</option>' + FT.Accounts.options(FT.Storage.state,{none:false,cards:true}).map(function (item) { return '<option value="' + FT.ui.esc(item.value) + '">' + FT.ui.esc(item.label) + '</option>'; }).join('') +
+      '</select></label><label><input type="checkbox" id="sms-adjust" checked> Also change account balances</label>' +
+      '<label><input type="checkbox" id="sms-guess" checked> Guess categories</label>' +
+      '<label><input type="checkbox" id="sms-duplicates" checked> Untick duplicate transactions</label>' +
+      '<label><input type="checkbox" id="sms-reconcile"> Check balance after import</label></div>' +
+      '<p id="sms-skipped" class="form-hint"></p><p id="sms-latest-balance"></p>' +
+      '<div class="table-scroll"><table><thead><tr><th>Include</th><th>Date</th><th>Type</th><th>Description</th><th>Category</th><th>Amount</th><th>Account</th></tr></thead><tbody id="sms-preview"></tbody></table></div>' +
+      '<p class="form-error" id="sms-error" role="alert"></p>' +
+      '<div class="form-actions"><button type="button" class="button secondary" id="sms-cancel">Cancel</button><button type="submit" class="button primary">Import</button></div></form></dialog>';
+    const dialog = host.querySelector('dialog'), form = dialog.querySelector('form');
+    const accountOptions = [{value:'',label:'No account'}].concat(FT.Accounts.options(FT.Storage.state,{cards:true}));
+    let parsed = {items:[],skipped:[]};
+    function draw() {
+      parsed = parseSms(dialog.querySelector('#sms-text').value, new Date().toISOString().slice(0,10));
+      const defaultAccount = dialog.querySelector('#sms-default-account').value;
+      let latest = 0;
+      const counts = new Map();
+      (FT.Storage.state.expenses || []).forEach(function (tx) {
+        const key = [tx.date,tx.type,Number(tx.amount).toFixed(2),tx.accountId||''].join('|');
+        counts.set(key,(counts.get(key)||0)+1);
+      });
+      parsed.items.forEach(function (item) {
+        const match = item.last4 ? findByLast4(FT.Storage.state,item.last4) : null;
+        item.accountId = match ? match.id : defaultAccount;
+        item.category = '';
+        if (dialog.querySelector('#sms-guess').checked) item.category = suggestCategory(item.note,item.type,FT.Storage.state);
+        if (!item.category) item.category = item.type === 'income' ? 'Other Income' : 'Other';
+        item.category = normalizeCategory(item.category,FT.Storage.state);
+        if (item.balance) latest = item.balance;
+      });
+      dialog.querySelector('#sms-skipped').textContent = parsed.skipped.length ? parsed.skipped.length + ' ignored message(s): OTP, no amount, or unreadable alert.' : '';
+      dialog.querySelector('#sms-latest-balance').textContent = latest ? 'Latest available balance mentioned: ' + FT.ui.fmt(latest) : '';
+      dialog.querySelector('#sms-preview').innerHTML = parsed.items.map(function (item,index) {
+        const key = [item.date,item.type,Number(item.amount).toFixed(2),item.accountId||''].join('|');
+        const available = counts.get(key)||0;
+        const isDuplicate = available > 0;
+        if (isDuplicate) counts.set(key,available-1);
+        const unchecked = dialog.querySelector('#sms-duplicates').checked && isDuplicate;
+        return '<tr><td><input type="checkbox" data-sms-include="'+index+'" '+(!unchecked?'checked':'')+'></td>' +
+          '<td><input type="date" data-sms-date="'+index+'" value="'+FT.ui.esc(item.date)+'"></td>' +
+          '<td><select data-sms-type="'+index+'"><option value="expense" '+(item.type==='expense'?'selected':'')+'>Expense</option><option value="income" '+(item.type==='income'?'selected':'')+'>Income</option></select></td>' +
+          '<td><input type="text" data-sms-note="'+index+'" value="'+FT.ui.esc(item.note)+'"></td>' +
+          '<td><input type="text" data-sms-category="'+index+'" value="'+FT.ui.esc(item.category)+'"></td>' +
+          '<td><input type="number" min="0.01" step="0.01" data-sms-amount="'+index+'" value="'+item.amount+'"></td>' +
+          '<td><select data-sms-account="'+index+'">'+accountOptions.map(function (option) { return '<option value="'+FT.ui.esc(option.value)+'" '+(option.value===item.accountId?'selected':'')+'>'+FT.ui.esc(option.label)+'</option>'; }).join('')+'</select></td></tr>';
+      }).join('');
+    }
+    ['sms-text','sms-default-account','sms-duplicates','sms-guess'].forEach(function (id) {
+      dialog.querySelector('#'+id).addEventListener(id === 'sms-text' ? 'input' : 'change',draw);
+    });
+    dialog.querySelector('#sms-cancel').addEventListener('click',function(){dialog.close();});
+    form.addEventListener('submit',function(event){
+      event.preventDefault();
+      let count = 0, latestBalance = 0, reconcileAccount = '', reconcileDate = '';
+      try {
+        FT.Storage.commit(function(state){
+          const categorySet = new Set((state.budget||[]).map(function(x){return String(x.name||'').toLowerCase();}));
+          parsed.items.forEach(function(item,index){
+            if (!dialog.querySelector('[data-sms-include="'+index+'"]').checked) return;
+            const date = dialog.querySelector('[data-sms-date="'+index+'"]').value || item.date;
+            const type = dialog.querySelector('[data-sms-type="'+index+'"]').value;
+            const note = dialog.querySelector('[data-sms-note="'+index+'"]').value.trim();
+            let category = dialog.querySelector('[data-sms-category="'+index+'"]').value.trim();
+            const amount = Number(dialog.querySelector('[data-sms-amount="'+index+'"]').value);
+            const accountId = dialog.querySelector('[data-sms-account="'+index+'"]').value;
+            if (!Number.isFinite(amount) || amount <= 0) return;
+            category = type === 'expense' ? normalizeCategory(category,state) : category;
+            if (!category) category = type === 'income' ? 'Other Income' : 'Other';
+            if (type === 'expense' && isSystemCategory(category) === false &&
+                !/^(?:other)$/i.test(category) &&
+                !categorySet.has(category.toLowerCase())) {
+              state.budget.push({id:FT.Storage.uid('budget'),name:category,type:'expense',amount:0,icon:'📱',rollover:false});categorySet.add(category.toLowerCase());
+            }
+            state.expenses.push({id:FT.Storage.uid('tx'),type:type,date:date,amount:amount,accountId:accountId,toId:'',category:category,note:note,tags:[],source:'',refId:'',paymentId:'',recurId:'',receipt:'',splitId:''});
+            if (accountId && dialog.querySelector('#sms-adjust').checked && FT.Accounts && FT.Accounts.adjust) FT.Accounts.adjust(state,accountId,type==='income'?amount:-amount);
+            count++;
+            if (item.balance) latestBalance=item.balance;
+            if (!reconcileAccount && accountId) reconcileAccount=accountId;
+            if (!reconcileDate) reconcileDate=date;
+          });
+          state.settings.lastStatementImport = new Date().toISOString().slice(0,10);
+        });
+        dialog.close();
+        if (FT.ui.toast) FT.ui.toast('Imported '+count+' SMS transaction(s).','ok');
+        if (dialog.querySelector('#sms-reconcile').checked && reconcileAccount && latestBalance) openReconcile(reconcileAccount,{date:reconcileDate,balance:latestBalance});
+      } catch (error) { dialog.querySelector('#sms-error').textContent=error.message||String(error); }
+    });
+    draw();
+    if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open','');
+    return dialog;
+  }
+
   function openReconcile(accountId, options) {
     options = options || {};
     const state = FT.Storage.state;
@@ -297,6 +515,11 @@
     checkBalance: checkBalance,
     recordAdjustment: recordAdjustment,
     openReconcile: openReconcile,
-    reconcile: openReconcile
+    reconcile: openReconcile,
+    splitSms: splitSms,
+    parseSmsDate: parseSmsDate,
+    parseSms: parseSms,
+    findByLast4: findByLast4,
+    openSms: openSms
   };
 }());
