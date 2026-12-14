@@ -146,6 +146,141 @@
     return '';
   }
 
+  function effectOn(tx, accountId) {
+    if (!tx) return 0;
+    const amount = Math.abs(Number(tx.amount) || 0);
+    if (tx.type === 'transfer') {
+      if (tx.accountId === accountId) return -amount;
+      if (tx.toId === accountId) return amount;
+      return 0;
+    }
+    if (tx.accountId !== accountId) return 0;
+    if (tx.type === 'income') return amount;
+    if (tx.type === 'expense') return -amount;
+    return 0;
+  }
+
+  function balanceAsOf(state, accountId, date) {
+    state = state || {};
+    const target = FT.Accounts && FT.Accounts.findTarget ? FT.Accounts.findTarget(state, accountId) : null;
+    if (!target) return 0;
+    const current = target.kind === 'card' ? Number(target.obj.outstanding) || 0 : Number(target.obj.balance) || 0;
+    const cutoff = String(date || '');
+    let removedEffects = 0;
+    (state.expenses || []).forEach(function (tx) {
+      if (tx && tx.date && cutoff && String(tx.date) > cutoff) removedEffects += effectOn(tx, accountId);
+    });
+    return target.kind === 'card' ? current - removedEffects : current - removedEffects;
+  }
+
+  function checkBalance(state, accountId, date, statementBalance) {
+    const recorded = Number(balanceAsOf(state, accountId, date)) || 0;
+    const statement = Number(statementBalance) || 0;
+    const diff = statement - recorded;
+    return { recorded: recorded, statement: statement, diff: diff, matched: Math.abs(diff) <= 0.5 };
+  }
+
+  function recordAdjustment(state, accountId, date, diff) {
+    const amount = Math.abs(Number(diff) || 0);
+    if (!amount) return null;
+    const type = Number(diff) > 0 ? 'income' : 'expense';
+    const tx = {
+      id: FT.Storage.uid('tx'), type: type, date: date,
+      amount: amount, accountId: accountId, toId: '',
+      category: 'Balance Adjustment', note: 'Balance reconciliation adjustment',
+      tags: [], source: '', refId: '', paymentId: '', recurId: '', receipt: '', splitId: ''
+    };
+    state.expenses.push(tx);
+    if (FT.Accounts && FT.Accounts.adjust) {
+      if (type === 'income') FT.Accounts.adjust(state, accountId, amount);
+      else FT.Accounts.adjust(state, accountId, -amount);
+    } else {
+      const account = (state.accounts || []).find(function (item) { return item.id === accountId; });
+      if (account) account.balance += type === 'income' ? amount : -amount;
+    }
+    return tx;
+  }
+
+  function openReconcile(accountId, options) {
+    options = options || {};
+    const state = FT.Storage.state;
+    const accounts = (state.accounts || []).map(function (a) { return { value: a.id, label: a.name + ' · Bank' }; });
+    const cards = (state.cards || []).map(function (c) { return { value: c.id, label: c.name + ' · Card' }; });
+    const accountOptions = accounts.concat(cards);
+    if (!accountId && accountOptions.length) accountId = accountOptions[0].value;
+    const today = new Date().toISOString().slice(0, 10);
+    const initialDate = options.date || today;
+    const initialBalance = options.balance != null ? Number(options.balance) : '';
+    const host = document.getElementById('dialog-host');
+    if (!host) throw Error('Reconcile dialog is unavailable.');
+    host.innerHTML = '<dialog class="form-dialog reconcile-dialog"><form class="form-body"><h2>Reconcile account</h2>' +
+      '<label>Account<select id="reconcile-account">' + accountOptions.map(function (item) { return '<option value="' + FT.ui.esc(item.value) + '">' + FT.ui.esc(item.label) + '</option>'; }).join('') + '</select></label>' +
+      '<label>Statement date<input id="reconcile-date" type="date" value="' + FT.ui.esc(initialDate) + '" required></label>' +
+      '<label>Closing balance<input id="reconcile-balance" type="number" step="0.01" value="' + FT.ui.esc(initialBalance) + '" required></label>' +
+      '<div id="reconcile-summary" aria-live="polite"></div><p id="reconcile-causes"></p>' +
+      '<p class="form-error" id="reconcile-error" role="alert"></p>' +
+      '<div class="form-actions"><button type="button" class="button secondary" id="reconcile-cancel">Cancel</button>' +
+      '<button type="button" class="button secondary" id="reconcile-import">Import statement…</button>' +
+      '<button type="button" class="button secondary" id="reconcile-mark">Mark reconciled</button>' +
+      '<button type="button" class="button primary" id="reconcile-adjust">Record adjustment</button></div></form></dialog>';
+    const dialog = host.querySelector('dialog'), form = dialog.querySelector('form');
+    dialog.querySelector('#reconcile-account').value = accountId;
+    function draw() {
+      const id = dialog.querySelector('#reconcile-account').value, date = dialog.querySelector('#reconcile-date').value;
+      const balance = Number(dialog.querySelector('#reconcile-balance').value);
+      const result = checkBalance(FT.Storage.state, id, date, balance);
+      dialog.querySelector('#reconcile-summary').innerHTML =
+        '<p>App recorded: <strong id="reconcile-recorded">' + FT.ui.fmt(result.recorded) + '</strong></p>' +
+        '<p>Statement says: <strong id="reconcile-statement">' + FT.ui.fmt(result.statement) + '</strong></p>' +
+        '<p>Difference: <strong id="reconcile-diff">' + FT.ui.fmt(result.diff) + '</strong></p>';
+      let causes = '';
+      if (!result.matched) {
+        causes = result.diff > 0
+          ? 'Likely missing income/deposits, or imports made without applying the balance.'
+          : 'Likely double-recorded spending or missing/extra withdrawals.';
+      } else causes = 'The balances match.';
+      dialog.querySelector('#reconcile-causes').textContent = causes;
+      const mark = dialog.querySelector('#reconcile-mark'), adjust = dialog.querySelector('#reconcile-adjust');
+      mark.hidden = !result.matched;
+      adjust.hidden = result.matched;
+      adjust.textContent = 'Record ' + (result.diff >= 0 ? '+₹' : '-₹') + FT.ui.fmt(Math.abs(result.diff)).replace(/^₹/, '') + ' adjustment';
+    }
+    dialog.querySelector('#reconcile-account').addEventListener('change', draw);
+    dialog.querySelector('#reconcile-date').addEventListener('change', draw);
+    dialog.querySelector('#reconcile-balance').addEventListener('input', draw);
+    dialog.querySelector('#reconcile-cancel').addEventListener('click', function () { dialog.close(); });
+    dialog.querySelector('#reconcile-import').addEventListener('click', function () {
+      dialog.close();
+      if (FT.Importer && typeof FT.Importer.start === 'function') FT.Importer.start();
+    });
+    dialog.querySelector('#reconcile-mark').addEventListener('click', function () {
+      const id = dialog.querySelector('#reconcile-account').value, date = dialog.querySelector('#reconcile-date').value;
+      const result = checkBalance(FT.Storage.state, id, date, Number(dialog.querySelector('#reconcile-balance').value));
+      if (!result.matched) return;
+      FT.Storage.commit(function (s) {
+        const target = FT.Accounts && FT.Accounts.findTarget ? FT.Accounts.findTarget(s, id) : null;
+        if (target) target.obj.reconciledOn = date;
+      });
+      dialog.close();
+    });
+    dialog.querySelector('#reconcile-adjust').addEventListener('click', function () {
+      const id = dialog.querySelector('#reconcile-account').value, date = dialog.querySelector('#reconcile-date').value;
+      const result = checkBalance(FT.Storage.state, id, date, Number(dialog.querySelector('#reconcile-balance').value));
+      if (!date || result.matched) return;
+      try {
+        FT.Storage.commit(function (s) {
+          recordAdjustment(s, id, date, result.diff);
+          const target = FT.Accounts && FT.Accounts.findTarget ? FT.Accounts.findTarget(s, id) : null;
+          if (target) target.obj.reconciledOn = date;
+        });
+        dialog.close();
+      } catch (error) { dialog.querySelector('#reconcile-error').textContent = error.message || String(error); }
+    });
+    draw();
+    if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
+    return dialog;
+  }
+
   FT.Statements = {
     SYSTEM_CATS: SYSTEM_CATS,
     EXPENSE_RULES: EXPENSE_RULES,
@@ -156,6 +291,12 @@
     tidy: tidy,
     merchantKey: merchantKey,
     buildHistory: buildHistory,
-    suggestCategory: suggestCategory
+    suggestCategory: suggestCategory,
+    effectOn: effectOn,
+    balanceAsOf: balanceAsOf,
+    checkBalance: checkBalance,
+    recordAdjustment: recordAdjustment,
+    openReconcile: openReconcile,
+    reconcile: openReconcile
   };
 }());
