@@ -75,7 +75,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js?v=20261214"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script><script src="js/importer.js"></script><script src="js/statements.js?v=20261214"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js?v=20261214"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js?v=20261214"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script><script src="js/importer.js?v=20261214"></script><script src="js/statements.js?v=20261214"></script>
 <script>
 (function () {
   'use strict';
@@ -224,6 +224,54 @@
       const repeat=FT.Statements.openSms();repeat.querySelector('#sms-text').value='Rs 250 debited from A/c XX1234 at BigBasket on 14-12-2026. AvlBal Rs 9750';repeat.querySelector('#sms-text').dispatchEvent(new Event('input',{bubbles:true}));
       eq(repeat.querySelector('[data-sms-include="0"]').checked,false);
     }finally{FT.Storage.commit(function(){return original;},{noUndo:true});if(proto){proto.showModal=show;proto.close=close;}}
+  });
+  test('statement guess detects expense and credit headers and Purpose note',function(){
+    const m=[['Date','Purpose','Income','Expense','Category','Description','Account'],['14/12/2026','Lunch','','250','Dining','', 'Savings']];
+    const g=FT.Importer.guess(m);eq(g.mode,'split');eq(g.debitCol,3);eq(g.creditCol,2);eq(g.descriptionCol,1);eq(g.categoryCol,4);
+  });
+  test('category mappings win and preserve fileCat, with suggestions and synonyms',function(){
+    const state={loans:[],investments:[],budget:[{name:'Household Groceries',type:'expense'}],settings:{categoryMap:{hospital:'Health',misc:'Other','cc bill payment':'Card Payment'}}};
+    eq(FT.Statements.normalizeCategory('CC bill payment',state),'Card Payment');
+    eq(FT.Importer.suggestMapping('Hospital | Report',state),'Health');
+    eq(FT.Importer.suggestMapping('Misc',state),'Other');
+    eq(FT.Importer.suggestMapping('Fund transfer',state),'Transfer');
+    eq(FT.Importer.suggestMapping('Interest income',state),'Interest');
+    eq(FT.Importer.suggestMapping('Reimbursement',state),'Refund');
+    eq(FT.Importer.suggestMapping('ATM',state),'Cash Withdrawal');
+    eq(FT.Importer.suggestMapping('Electricity',state),'Utilities');
+    eq(FT.Importer.suggestMapping('Household Groceries',state),'Household Groceries');
+    eq(FT.Importer.suggestMapping('Mutual Fund',state),'SIP');
+    eq(FT.Importer.suggestMapping('Unknown xyz',state),'');
+    const m=[['Date','Description','Category','Amount'],['14/12/2026','Hospital visit','Hospital | Report',500]];
+    const cfg=FT.Importer.guess(m);cfg.categoryCol=2;cfg.descriptionCol=1;cfg.amountCol=3;cfg.dateCol=0;cfg.mode='expense';cfg.catMap={'hospital | report':'Health','misc':'Other'};
+    const rows=FT.Importer.buildRows(cfg,m,{loans:[],investments:[],budget:[],expenses:[]});eq(rows.rows[0].category,'Health');eq(rows.rows[0].fileCat,'Hospital | Report');
+  });
+  test('editable keyword rules support renaming, disabling, custom first match and reset',function(){
+    const state={loans:[],investments:[],budget:[],settings:{}};
+    eq(FT.Statements.suggestCategory('SWIGGY', 'expense', state),'Dining');
+    eq(FT.Statements.buildRuleEdits(FT.Statements.editableRules(state,'expense'),'expense'),null);
+    let renamed=FT.Statements.editableRules(state,'expense');renamed.find(function(r){return r.category==='Dining';}).category='Eating Out';
+    eq(FT.Statements.testRules(renamed,'expense','SWIGGY',state),'Eating Out');
+    let disabled=FT.Statements.editableRules(state,'expense');disabled.find(function(r){return r.builtin==='Groceries';}).off=true;
+    eq(FT.Statements.testRules(disabled,'expense','BigBasket',state),'');
+    let custom=FT.Statements.editableRules(state,'expense');custom.unshift({category:'Fitness',builtin:'',keywords:['gym*','cult fit'],orig:'',edited:true,off:false,fixed:false});
+    eq(FT.Statements.testRules(custom,'expense','gymkhana',state),'Fitness');eq(FT.Statements.testRules(custom,'expense','Cult Fit monthly',state),'Fitness');
+    custom.find(function(r){return r.builtin==='Dining';}).keywords=['diningnow'];
+    ok(FT.Statements.testRules(custom,'expense','diningnow',state)!=='');
+    const round=FT.Statements.editableRules({budget:[],loans:[],investments:[],settings:{ruleEdits:{expense:[{category:'Fitness',builtin:'',keywords:['gym*']},{category:'Eating Out',builtin:'Dining'}]}}} ,'expense');
+    eq(round.length,2);eq(round[0].category,'Fitness');
+  });
+  test('categoryMap and ruleEdits survive normalization',function(){
+    const source={loans:[],settings:{categoryMap:{' hospital ':'Health'},ruleEdits:{expense:[{category:'Fitness',builtin:'',keywords:['gym*']}],income:[{category:'Pay',builtin:'Salary'}]}}};
+    const result=FT.Storage.normalize(source);eq(result.settings.categoryMap.hospital,'Health');eq(result.settings.ruleEdits.expense[0].keywords[0],'gym*');eq(result.settings.ruleEdits.income[0].category,'Pay');
+  });
+  test('category mapping pop-up has tabs, suggestions and apply controls',function(){
+    const proto=window.HTMLDialogElement&&HTMLDialogElement.prototype,show=proto&&proto.showModal,close=proto&&proto.close;
+    if(proto){proto.showModal=function(){this.setAttribute('open','');};proto.close=function(){this.removeAttribute('open');};}
+    try{
+      const dialog=FT.Importer.openMapWindow({cats:['Hospital | Report','Misc'],map:{},remember:false});
+      ok(dialog&&dialog.classList.contains('map-window'));eq(dialog.querySelectorAll('[data-map-tab]').length,3);
+    }finally{if(proto){proto.showModal=show;proto.close=close;}}
   });
   testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
     const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');

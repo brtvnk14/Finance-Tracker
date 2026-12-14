@@ -115,6 +115,22 @@
     {name:'Dividend',aliases:['Dividend','Income'],keywords:/\b(dividend|div payout)\b/i}
   ];
 
+  const SYNONYMS = [
+    {name:'Misc',to:'Other',matches:['misc','miscellaneous']},
+    {name:'Fund/Bank transfer',to:'Transfer',matches:['fund transfer','bank transfer','fund/bank transfer']},
+    {name:'Interest income',to:'Interest',matches:['interest income','interest']},
+    {name:'Reimbursement / Refund',to:'Refund',matches:['reimbursement','refund']},
+    {name:'Utilities',to:'Utilities',matches:['mobile','internet','cable','water','gas','electricity','bills','utilities','mobile recharge','broadband']},
+    {name:'Health',to:'Health',matches:['medicine','medicines','hospital','pharmacy','medical','doctor','health']},
+    {name:'Groceries',to:'Groceries',matches:['fruits','fruit','milk','vegetables','grocery','groceries','supermarket']},
+    {name:'Dining',to:'Dining',matches:['food','dining','ice cream','icecream','drinks','drink','cake','restaurant','cafe']},
+    {name:'Travel',to:'Travel',matches:['auto','transport','petrol','diesel','fuel','travel','uber','ola','taxi']},
+    {name:'Household Expenses',to:'Household Expenses',matches:['home maintenance','house maintenance','maintenance']},
+    {name:'Entertainment',to:'Entertainment',matches:['games','game','subscriptions','subscription','netflix','cinema','movie']},
+    {name:'Cash Withdrawal',to:'Cash Withdrawal',matches:['atm','cash','cash withdrawal','withdrawal']},
+    {name:'SIP',to:'SIP',matches:['investments','investment','mutual fund','mutual funds','mf','nps','ppf','elss','stocks']}
+  ];
+
   function resolveRule(rule, state) {
     if (!rule) return '';
     if (rule.name === 'EMI' || rule.name === 'SIP') return rule.name;
@@ -130,6 +146,107 @@
     return rule.name;
   }
 
+  function compileKeywords(words) {
+    const list = Array.isArray(words) ? words : String(words || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    if (!list.length) return null;
+    const source = list.map(function (word) {
+      const phrase = String(word).trim().toLowerCase();
+      let out = '';
+      for (let i = 0; i < phrase.length; i++) {
+        const ch = phrase[i];
+        if (ch === '*') out += '[a-z]*';
+        else if (ch === ' ') out += '\\s+';
+        else out += /[a-z0-9]/.test(ch) ? ch : '\\' + ch;
+      }
+      return out;
+    }).join('|');
+    try { return new RegExp('(?:^|[^a-z])(?:' + source + ')(?:[^a-z]|$)', 'i'); } catch (_) { return null; }
+  }
+
+  function builtInRules(type) { return type === 'income' ? INCOME_RULES : EXPENSE_RULES; }
+
+  function editableRules(state, type) {
+    state = state || {};
+    const builtin = builtInRules(type), edits = state.settings && state.settings.ruleEdits && Array.isArray(state.settings.ruleEdits[type]) ? state.settings.ruleEdits[type] : null;
+    if (!edits) return builtin.map(function (rule) { return { category: rule.name, builtin: rule.name, keywords: null, orig: rule.name, edited: false, off: false, fixed: rule.name === 'EMI' || rule.name === 'SIP' }; });
+    return edits.map(function (edit) {
+      const name = edit.builtin || '';
+      const base = builtin.find(function (rule) { return rule.name === name; });
+      const category = String(edit.category || (base ? base.name : '')).trim();
+      const keywords = Array.isArray(edit.keywords) ? edit.keywords.slice() : null;
+      return { category: category, builtin: name, keywords: keywords, orig: base ? base.name : '', edited: !!(keywords || name && category !== name), off: !!edit.off, fixed: name === 'EMI' || name === 'SIP' };
+    });
+  }
+
+  function buildRuleEdits(list, type) {
+    list = Array.isArray(list) ? list : [];
+    const builtin = builtInRules(type), defaults = builtin.map(function (rule) { return { category: rule.name, builtin: rule.name, keywords: null, orig: rule.name, edited: false, off: false, fixed: rule.name === 'EMI' || rule.name === 'SIP' }; });
+    const isDefault = list.length === defaults.length && list.every(function (item, index) {
+      const def = defaults[index];
+      return item.category === def.category && item.builtin === def.builtin && !item.off && (!item.keywords || !item.keywords.length);
+    });
+    if (isDefault) return null;
+    const output = list.map(function (item) {
+      const edit = { category: String(item.category || ''), builtin: String(item.builtin || '') };
+      if (Array.isArray(item.keywords) && item.keywords.length) edit.keywords = item.keywords.slice();
+      if (item.off) edit.off = true;
+      return edit;
+    }).filter(function (item) { return item.category || item.builtin; });
+    return {[type]: output};
+  }
+
+  function getRules(state, type) {
+    state = state || {};
+    const editable = editableRules(state, type), builtin = builtInRules(type), output = [];
+    editable.forEach(function (item) {
+      if (item.off) return;
+      const base = builtin.find(function (rule) { return rule.name === item.builtin; });
+      let matcher = base ? base.keywords : null;
+      if (item.keywords && item.keywords.length) matcher = compileKeywords(item.keywords);
+      if (!matcher) return;
+      output.push({ name: item.category || (base ? base.name : ''), aliases: base ? base.aliases : [item.category], keywords: matcher, builtin: item.builtin });
+    });
+    return output;
+  }
+
+  function testRules(list, type, text, state) {
+    state = state || {};
+    const temp = { budget: state.budget || [] };
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || item.off) continue;
+      const base = builtInRules(type).find(function (rule) { return rule.name === item.builtin; });
+      let matcher = base ? base.keywords : null;
+      if (item.keywords && item.keywords.length) matcher = compileKeywords(item.keywords);
+      if (matcher && matcher.test(String(text || ''))) {
+        const rule = { name: item.category || (base ? base.name : ''), aliases: base ? base.aliases : [item.category] };
+        return type === 'expense' ? normalizeCategory(resolveRule(rule, temp), state) : resolveRule(rule, temp);
+      }
+    }
+    return '';
+  }
+
+  function suggestMapping(name, state) {
+    state = state || {};
+    const raw = String(name == null ? '' : name).trim();
+    if (!raw) return '';
+    const lower = raw.toLowerCase().replace(/\s+/g,' ').trim();
+    const budget = (state.budget || []).find(function (line) { return String(line.name || '').trim().toLowerCase() === lower; });
+    if (budget) return budget.name;
+    const normalized = normalizeCategory(raw, state);
+    if (normalized !== raw) return normalized;
+    for (let i = 0; i < SYNONYMS.length; i++) {
+      if (SYNONYMS[i].matches.some(function (match) { return lower === match || lower.indexOf(match) >= 0; })) return SYNONYMS[i].to;
+    }
+    const result = testRules(editableRules(state,'expense'), 'expense', raw, state);
+    if (result) return result;
+    return testRules(editableRules(state,'income'), 'income', raw, state);
+  }
+
+  function rules() {
+    return { appCategories: SYSTEM_CATS, expense: EXPENSE_RULES.map(function (rule) { return { category: rule.name, aliases: rule.aliases.slice(), keywords: rule.keywords.toString() }; }), income: INCOME_RULES.map(function (rule) { return { category: rule.name, aliases: rule.aliases.slice(), keywords: rule.keywords.toString() }; }), synonyms: SYNONYMS.map(function (item) { return { name: item.name, to: item.to, matches: item.matches.slice() }; }) };
+  }
+
   function suggestCategory(note, type, state, history) {
     state = state || {};
     const merchant = merchantKey(note);
@@ -139,7 +256,7 @@
       const category = String(history[key]);
       return type === 'expense' ? normalizeCategory(category, state) : category;
     }
-    const rules = type === 'income' ? INCOME_RULES : EXPENSE_RULES;
+    const rules = getRules(state,type);
     for (let i = 0; i < rules.length; i++) if (rules[i].keywords.test(String(note || ''))) {
       return type === 'expense' ? normalizeCategory(resolveRule(rules[i], state), state) : resolveRule(rules[i], state);
     }
@@ -520,6 +637,13 @@
     parseSmsDate: parseSmsDate,
     parseSms: parseSms,
     findByLast4: findByLast4,
-    openSms: openSms
+    openSms: openSms,
+    compileKeywords: compileKeywords,
+    editableRules: editableRules,
+    buildRuleEdits: buildRuleEdits,
+    getRules: getRules,
+    testRules: testRules,
+    suggestMapping: suggestMapping,
+    rules: rules
   };
 }());
