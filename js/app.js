@@ -73,7 +73,8 @@
     const age=storage.backupAgeDays(), ageLabel=age==null?'No backup recorded':age+' day'+(age===1?'':'s')+' ago';
     const auto=FT.AutoBackup, lock=FT.Lock;
     const engine=readPreference('ft-chart-engine')||(FT.Charts&&FT.Charts.getEngine?FT.Charts.getEngine():'canvas');
-    const offline=!!(navigator.serviceWorker&&navigator.serviceWorker.controller);
+    const pwaStatus=window.FT&&window.FT.PWA?window.FT.PWA.status:'Not supported';
+    const offlineLabel=pwaStatus==='active'?'Active — the app works offline':pwaStatus==='registering'?'Registering… reload once':'Not supported';
     const tidyPlan=FT.Statements&&typeof FT.Statements.tidyPlan==='function'?FT.Statements.tidyPlan(storage.state):{count:0};
     const tidyPanel=tidyPlan.count?'<section class="panel"><h2>Tidy categories</h2><p>Clean old loan, investment and card-payment categories.</p><button class="button secondary" id="tidy-categories">Tidy categories</button></section>':'';
     const reminder=(storage.state.settings&&storage.state.settings.statementReminder)||{enabled:false,day:1};
@@ -88,7 +89,7 @@
       '<section class="panel"><h2>Passcode lock</h2><p>A passcode is a privacy screen, not encryption.</p><div class="button-row"><button class="button secondary" id="passcode-set">'+(lock&&lock.hasPasscode()?'Change passcode':'Set passcode')+'</button><button class="button secondary" id="passcode-remove" '+(!lock||!lock.hasPasscode()?'disabled':'')+'>Remove passcode</button><label>Idle timeout <select id="data-lock-timeout"><option value="0">Never</option><option value="1">1 minute</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option></select></label></div></section>'+
       '<section class="panel"><h2>Storage</h2><p>Backend: <strong>'+esc(storage.backend)+'</strong></p><p>Persistent storage: <strong>'+(storage.persistent?'Available':'Unavailable; changes last for this session')+'</strong></p></section>'+
       '<section class="panel"><h2>Charts</h2><label>Chart engine <select id="chart-engine"><option value="canvas">Built-in canvas</option><option value="chartjs">Chart.js</option></select></label><p>Chart.js is optional and must be installed locally.</p></section>'+
-      '<section class="panel"><h2>Offline mode</h2><p>'+(offline?'Service worker active':'Offline app shell status unavailable in this context')+'</p></section>'+
+      '<section class="panel"><h2>Offline mode</h2><p id="offline-status">'+esc(offlineLabel)+'</p></section>'+
       '<section class="panel"><h2>Reset</h2><div class="button-row"><button class="button secondary" id="reset-sample">Load sample data</button><button class="button secondary" id="reset-profile">Erase this profile\'s data</button><button class="button secondary" id="erase-everything">Erase everything</button></div></section></div>';
     const engineSelect=root.querySelector('#chart-engine');engineSelect.value=engine;engineSelect.addEventListener('change',function(){try{FT.Charts.setEngine(engineSelect.value);writePreference('ft-chart-engine',engineSelect.value);}catch(error){FT.ui.toast(error.message,'error');engineSelect.value=engine;}});
     const timeout=root.querySelector('#data-lock-timeout');timeout.value=String(lock?lock.getIdleTimeout():5);timeout.addEventListener('change',function(){if(lock)lock.setIdleTimeout(timeout.value);});
@@ -189,7 +190,18 @@
   window.addEventListener('hashchange', function () { app._navigation = true; app.render(); });
   FT.Storage.subscribe(function () { updateHistoryButtons(); updateProfileSelect(); checkBackupReminder(); app.render(); });
   let installPrompt = null;
+  function setPwaStatus(value) { window.FT.PWA.status=value; const status=document.getElementById('offline-status'); if(status)status.textContent=value==='active'?'Active — the app works offline':value==='registering'?'Registering… reload once':'Not supported'; }
+  window.FT.PWA={status:'Not supported',ready:null};
   window.addEventListener('beforeinstallprompt', function (event) { event.preventDefault(); installPrompt = event; document.getElementById('install-button').hidden = false; });
   document.getElementById('install-button').addEventListener('click', async function () { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; this.hidden = true; });
+  window.addEventListener('appinstalled', function () { installPrompt=null; document.getElementById('install-button').hidden=true; FT.ui.toast('Finance Tracker installed.','ok'); });
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    setPwaStatus('registering');
+    window.FT.PWA.ready=navigator.serviceWorker.register('./sw.js').then(function (registration) {
+      if (navigator.serviceWorker.controller) setPwaStatus('active');
+      navigator.serviceWorker.ready.then(function () { setPwaStatus('active'); });
+      return registration;
+    }).catch(function () { setPwaStatus('not-supported'); });
+  } else setPwaStatus('not-supported');
   buildNavigation(); applyTheme(); initMenu(); updateHistoryButtons(); updateProfileSelect(); checkBackupReminder(); app.render();
 }());

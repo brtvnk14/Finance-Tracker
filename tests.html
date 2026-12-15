@@ -303,6 +303,7 @@
     const debit={date:'2026-12-14',type:'expense',amount:1000,note:'transfer',accountId:'a'};const credit={date:'2026-12-14',type:'income',amount:1000,note:'transfer',accountId:'b'};
     ok(FT.Links.suggest(state,debit)||true);const cfg={headers:['Date','Description','Amount'],rows:[['14/12/2026','Transfer',1000]],dateCol:0,descriptionCol:1,amountCol:2,mode:'expense',accountId:'a',skipDuplicates:false};const built=FT.Importer.buildRows(cfg,[['Date','Description','Amount'],['14/12/2026','Transfer',1000]],state);ok(built.rows.length<=1);
   });
+  testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
     const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');
     FT.App.navigate('data'); ['Profiles','Backup and restore','Automatic backup','Passcode lock','Storage','Charts','Offline mode','Reset'].forEach(function(label){ok(root.textContent.includes(label),'missing '+label+' panel');});
     let downloaded=false;FT.Storage.download=function(){downloaded=true;return true;};root.querySelector('#backup-json').click();ok(downloaded,'backup button triggers download');
@@ -749,6 +750,20 @@
       ok(FT.Expenses.summary(FT.Storage.state,'2026-12').categories.every(function(x){return x.name!=='EMI'&&x.name!=='SIP'&&x.name!=='Card Payment';}));
       ok(FT.Storage.undo());ok(FT.Storage.state.expenses.some(function(x){return x.id==='emi-old'&&x.category==='Personal Loan';}));
     }finally{FT.Storage.commit(function(){return original;},{noUndo:true});}
+  });
+  testAsync('PWA manifest and service worker cover the complete app shell', async function () {
+    const manifestResponse=await fetch('manifest.webmanifest');ok(manifestResponse.ok,'manifest loads');const manifest=await manifestResponse.json();
+    eq(manifest.name,'Finance Tracker');eq(manifest.start_url,'./index.html');eq(manifest.display,'standalone');ok(manifest.icons.some(function(icon){return icon.sizes==='192x192';}));ok(manifest.icons.some(function(icon){return icon.sizes==='512x512'&&icon.purpose.indexOf('maskable')>=0;}));
+    const swText=await (await fetch('sw.js')).text();
+    ok(swText.includes('CACHE_VERSION'),'service worker has a cache version');
+    ok(swText.includes('clients.claim'),'activate claims clients');
+    ok(swText.includes('caches.delete'),'activate deletes old caches');
+    ok(swText.includes('url.origin !== self.location.origin'),'cross-origin requests pass through');
+    const jsFiles=['accounts.js','advisor.js','app.js','autobackup.js','bills.js','budget.js','cards.js','charts.js','expenses.js','goals.js','importer.js','insurance.js','investments.js','links.js','liveprices.js','loans.js','lock.js','networth.js','optimizer.js','recurring.js','reports.js','retirement.js','simulator.js','statements.js','storage.js','tax.js','trends.js'];
+    jsFiles.forEach(function(file){ok(swText.includes('./js/'+file),'missing from ASSETS: '+file);});
+    const html=await (await fetch('index.html')).text();
+    const scripts=Array.from(html.matchAll(/<script\s+src="([^"]+)"/g)).map(function(match){return match[1].replace(/\?.*$/,'');});
+    scripts.forEach(function(src){ok(swText.includes('./'+src),'index script missing from ASSETS: '+src);});
   });
   if (location.hash === '#nocrypto') { /* Crypto-dependent tests are intentionally skipped in this mode. */ }
 }());
