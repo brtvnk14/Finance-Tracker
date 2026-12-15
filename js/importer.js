@@ -101,14 +101,25 @@
     return type === 'income' ? 'Other Income' : 'Other';
   }
   function buildRows(cfg, matrix, state) {
-    cfg = cfg || {}; state = state || {}; matrix = Array.isArray(matrix) ? matrix : []; const rows = [], invalid = [], dups = [], appOnly = [], dupMap = new Map(), statementMap = new Map();
+    cfg = cfg || {}; state = state || {}; matrix = Array.isArray(matrix) ? matrix : [];     const rows = [], invalid = [], dups = [], appOnly = [], existingLinked = [], dupMap = new Map(), statementMap = new Map();
     const headers = cfg.headers || (matrix[0] || []), data = cfg.rows || matrix, accountId = cfg.accountId || '', dateCol = Number(cfg.dateCol), noteCol = Number(cfg.descriptionCol), categoryCol = Number(cfg.categoryCol), amountCol = Number(cfg.amountCol), typeCol = Number(cfg.typeCol), debitCol = Number(cfg.debitCol), creditCol = Number(cfg.creditCol), balanceCol = Number(cfg.balanceCol);
     const firstIsHeader = data.length > 0 && headers.length > 0 && headers.every(function (h, i) { return String(data[0][i] == null ? '' : data[0][i]) === String(h == null ? '' : h); });
     const sourceRows = cfg.rows ? data : cfg.headerRow === false || !firstIsHeader ? data : data.slice(1);
     function keyFor(t, loose) { return [t.date, t.type, Number(t.amount).toFixed(2)].concat(loose ? [] : [t.note || '']).join('|'); }
-    (state.expenses || []).forEach(function (tx) { if (!tx || tx.type === 'transfer' || tx.category === 'Transfer') return; const strict = keyFor(tx, false); dupMap.set(strict, (dupMap.get(strict) || 0) + 1); const loose = keyFor(tx, true); dupMap.set('L:' + loose, (dupMap.get('L:' + loose) || 0) + 1); });
+    (state.expenses || []).forEach(function (tx) {
+      if (!tx) return;
+      const strict = keyFor(tx, false), loose = keyFor(tx, true);
+      if (tx.type === 'transfer') {
+        if (tx.accountId) dupMap.set(keyFor(Object.assign({},tx,{type:'expense',note:''}),false),(dupMap.get(keyFor(Object.assign({},tx,{type:'expense',note:''}),false))||0)+1);
+        if (tx.toId) dupMap.set(keyFor(Object.assign({},tx,{type:'income',note:''}),false),(dupMap.get(keyFor(Object.assign({},tx,{type:'income',note:''}),false))||0)+1);
+        dupMap.set('L:'+keyFor(Object.assign({},tx,{type:'expense',note:''}),true),(dupMap.get('L:'+keyFor(Object.assign({},tx,{type:'expense',note:''}),true))||0)+1);
+        dupMap.set('L:'+keyFor(Object.assign({},tx,{type:'income',note:''}),true),(dupMap.get('L:'+keyFor(Object.assign({},tx,{type:'income',note:''}),true))||0)+1);
+        return;
+      }
+      dupMap.set(strict,(dupMap.get(strict)||0)+1); dupMap.set('L:'+loose,(dupMap.get('L:'+loose)||0)+1);
+    });
     let closing = null, dated = [], encounteredDates = [];
-    sourceRows.forEach(function (raw) {
+    sourceRows.forEach(function (raw, src) {
       const row = Array.isArray(raw) ? raw : [], hasText = row.some(function (v) { return String(v == null ? '' : v).trim(); }); if (!hasText) return;
       const date = parseDate(row[dateCol], cfg.dateFormat || 'DMY'); let note = noteCol >= 0 ? String(row[noteCol] == null ? '' : row[noteCol]).trim() : ''; if (!note && cfg.purposeCol >= 0) note = String(row[Number(cfg.purposeCol)] == null ? '' : row[Number(cfg.purposeCol)]).trim();
       const
@@ -146,9 +157,24 @@
         if (!category) category = entry.type === 'income' ? 'Other Income' : 'Other';
         if (entry.type === 'expense' && FT.Statements && typeof FT.Statements.normalizeCategory === 'function') category = FT.Statements.normalizeCategory(category, state);
         const existingCategory = (state.budget || []).find(function (x) { return x.name.toLowerCase() === category.toLowerCase(); }); if (existingCategory) category = existingCategory.name;
-        const tx = { id: 'import-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), date: date, type: entry.type, amount: entry.amount, category: category, fileCat: fileCat, accountId: accountId, note: note, tags: [], source: '', refId: '', paymentId: '', recurId: '', receipt: '', splitId: '' };
+        const tx = { id: 'import-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2), date: date, type: entry.type, amount: entry.amount, category: category, fileCat: fileCat, accountId: accountId, note: note, tags: [], source: '', refId: '', paymentId: '', recurId: '', receipt: '', splitId: '', src: src };
+        if (FT.Links && cfg.linkRows !== false) {
+          const suggested = FT.Links.suggest(state,tx);
+          if (suggested) tx.suggest=suggested;
+          const override = cfg.linkOverrides && Object.prototype.hasOwnProperty.call(cfg.linkOverrides,String(src)) ? cfg.linkOverrides[String(src)] : null;
+          tx.link = override === '' ? null : (override ? FT.Links.resolve(state,tx,override) : (suggested&&suggested.sure?suggested:null));
+        }
         const strict = keyFor(tx, false), loose = keyFor(tx, true), useLoose = !!cfg.looseMatch, key = useLoose ? 'L:' + loose : strict, allKey = useLoose ? 'L:' + loose : strict;
         statementMap.set(allKey, (statementMap.get(allKey) || 0) + 1);
+        const transferDuplicate=(state.expenses||[]).some(function(existing){
+          if(existing.type!=='transfer'||Math.abs((Number(existing.amount)||0)-Number(tx.amount||0))>1)return false;
+          if(existing.date!==tx.date)return false;
+          if(tx.type==='expense')return existing.accountId===tx.accountId;
+          if(tx.type==='income')return existing.toId===tx.accountId;
+          return false;
+        });
+        if(transferDuplicate){dups.push(tx);return;}
+        if (tx.link && tx.link.exists) { existingLinked.push(tx); return; }
         let available = dupMap.get(key) || 0;
         if (cfg.skipDuplicates !== false && available > 0) { dups.push(tx); dupMap.set(key, available - 1); }
         else { rows.push(tx); dupMap.set(key, available); }
@@ -161,7 +187,7 @@
       const remaining = new Map(statementMap);
       (state.expenses || []).filter(function (tx) { return tx && tx.accountId === accountId && tx.type !== 'transfer' && tx.category !== 'Transfer' && tx.date >= minDate && tx.date <= maxDate; }).forEach(function (tx) { const key = cfg.looseMatch ? 'L:' + keyFor(tx, true) : keyFor(tx, false), n = remaining.get(key) || 0; if (n > 0) remaining.set(key, n - 1); else appOnly.push(tx); });
     }
-    return { rows: rows, dups: dups, invalid: invalid, appOnly: appOnly, closing: closing };
+    return { rows: rows, dups: dups, invalid: invalid, appOnly: appOnly, existingLinked: existingLinked, closing: closing };
   }
   function parseXML(text) { const xml = new DOMParser().parseFromString(text, 'application/xml'); if (xml.querySelector('parsererror')) throw Error('This Excel workbook is damaged or unsupported.'); return xml; }
   async function parseXLSX(buffer) {
@@ -312,11 +338,11 @@
     let currentMap = Object.assign({}, (FT.Storage.state.settings && FT.Storage.state.settings.categoryMap) || {});
     const labels = { dateCol:'Transaction date',descriptionCol:'Description / note',debitCol:'Debit / withdrawal',creditCol:'Credit / deposit',amountCol:'Amount',typeCol:'Type',categoryCol:'Category',balanceCol:'Balance' };
     const fields = names.map(function (key) { return '<label>' + labels[key] + '<select data-map="' + key + '">' + columnOptions(headers, guessed[key], rows) + '</select></label>'; }).join('');
-    host.innerHTML = '<dialog class="form-dialog importer-dialog"><form class="form-body"><h2>Import bank statement</h2><p>' + (guessed.preset ? 'Detected ' + FT.ui.esc(guessed.preset) + ' statement. ' : '') + (table.skipped ? table.skipped + ' preamble line(s) skipped. ' : '') + 'Review every column before importing.</p><label><input type="checkbox" id="import-first-row" checked> First row has column names</label><div class="importer-mapping">' + fields + '</div><label>Date format <select id="import-date-format"><option value="DMY">Day / month / year</option><option value="MDY">Month / day / year</option></select></label><label>Transaction type <select id="import-mode"><option value="expense">Expense for all rows</option><option value="income">Income for all rows</option><option value="sign">Use amount sign</option><option value="column">Use type column</option><option value="split">Separate debit and credit columns</option><option value="suffix">Dr / Cr suffix</option></select></label><label>Account <select id="import-account"><option value="">No account</option>' + accounts.map(function (a) { return '<option value="' + FT.ui.esc(a.value) + '">' + FT.ui.esc(a.label) + '</option>'; }).join('') + '</select></label><div class="importer-checks"><label><input type="checkbox" id="import-skip" checked> Skip existing rows</label><label><input type="checkbox" id="import-loose"> Match by date, type and amount only</label><label><input type="checkbox" id="import-guess" checked> Guess categories</label><label><input type="checkbox" id="import-create-cats"> Add unknown expense categories to budget (₹0)</label><label><input type="checkbox" id="import-adjust"> Also change the account balance</label></div><div id="import-category-map"><span id="import-map-summary"></span> <button type="button" class="button secondary" id="import-map-button">Category mapping…</button></div><div id="import-summary" aria-live="polite"></div><div id="import-compared"></div><h3>Preview</h3><div class="table-scroll" id="import-preview"></div><p class="form-error" id="import-error" role="alert"></p><div class="form-actions"><button type="button" class="button secondary" data-cancel>Cancel</button><button type="submit" class="button primary">Import</button></div></form></dialog>';
+    host.innerHTML = '<dialog class="form-dialog importer-dialog"><form class="form-body"><h2>Import bank statement</h2><p>' + (guessed.preset ? 'Detected ' + FT.ui.esc(guessed.preset) + ' statement. ' : '') + (table.skipped ? table.skipped + ' preamble line(s) skipped. ' : '') + 'Review every column before importing.</p><label><input type="checkbox" id="import-first-row" checked> First row has column names</label><div class="importer-mapping">' + fields + '</div><label>Date format <select id="import-date-format"><option value="DMY">Day / month / year</option><option value="MDY">Month / day / year</option></select></label><label>Transaction type <select id="import-mode"><option value="expense">Expense for all rows</option><option value="income">Income for all rows</option><option value="sign">Use amount sign</option><option value="column">Use type column</option><option value="split">Separate debit and credit columns</option><option value="suffix">Dr / Cr suffix</option></select></label><label>Account <select id="import-account"><option value="">No account</option>' + accounts.map(function (a) { return '<option value="' + FT.ui.esc(a.value) + '">' + FT.ui.esc(a.label) + '</option>'; }).join('') + '</select></label><div class="importer-checks"><label><input type="checkbox" id="import-skip" checked> Skip existing rows</label><label><input type="checkbox" id="import-loose"> Match by date, type and amount only</label><label><input type="checkbox" id="import-guess" checked> Guess categories</label><label><input type="checkbox" id="import-create-cats"> Add unknown expense categories to budget (₹0)</label><label><input type="checkbox" id="import-adjust"> Also change the account balance</label></div><label><input type="checkbox" id="import-link-rows" checked> Link to loans, cards, transfers, SIPs and insurance</label><label><input type="checkbox" id="import-apply-links" checked> Apply linked changes</label><div id="import-link-panel"></div><div id="import-category-map"><span id="import-map-summary"></span> <button type="button" class="button secondary" id="import-map-button">Category mapping…</button></div><div id="import-summary" aria-live="polite"></div><div id="import-compared"></div><h3>Preview</h3><div class="table-scroll" id="import-preview"></div><p class="form-error" id="import-error" role="alert"></p><div class="form-actions"><button type="button" class="button secondary" data-cancel>Cancel</button><button type="submit" class="button primary">Import</button></div></form></dialog>';
     const dialog = host.querySelector('dialog'), form = dialog.querySelector('form');
     names.forEach(function (key) { const select = dialog.querySelector('[data-map="' + key + '"]'); select.value = String(guessed[key] == null ? -1 : guessed[key]); });
     dialog.querySelector('#import-mode').value = guessed.mode; dialog.querySelector('[data-cancel]').onclick = function () { closeDialog(dialog); };
-    function currentCfg() { const firstRow = dialog.querySelector('#import-first-row').checked, cfg = { headers: headers, rows: firstRow ? rows : [headers].concat(rows), dataIncludesHeader: !firstRow, dateFormat: dialog.querySelector('#import-date-format').value, mode: dialog.querySelector('#import-mode').value, accountId: dialog.querySelector('#import-account').value, skipDuplicates: dialog.querySelector('#import-skip').checked, looseMatch: dialog.querySelector('#import-loose').checked, guessCategories: dialog.querySelector('#import-guess').checked, purposeCol: guessed.purposeCol, catMap: currentMap }; names.forEach(function (key) { cfg[key] = +dialog.querySelector('[data-map="' + key + '"]').value; }); return cfg; }
+    function currentCfg() { const firstRow = dialog.querySelector('#import-first-row').checked, cfg = { headers: headers, rows: firstRow ? rows : [headers].concat(rows), dataIncludesHeader: !firstRow, dateFormat: dialog.querySelector('#import-date-format').value, mode: dialog.querySelector('#import-mode').value, accountId: dialog.querySelector('#import-account').value, skipDuplicates: dialog.querySelector('#import-skip').checked, looseMatch: dialog.querySelector('#import-loose').checked, guessCategories: dialog.querySelector('#import-guess').checked, purposeCol: guessed.purposeCol, catMap: currentMap, linkRows: dialog.querySelector('#import-link-rows').checked, applyLinks: dialog.querySelector('#import-apply-links').checked, linkOverrides: {} }; names.forEach(function (key) { cfg[key] = +dialog.querySelector('[data-map="' + key + '"]').value; }); dialog.querySelectorAll('[data-link-src]').forEach(function(select){cfg.linkOverrides[select.dataset.linkSrc]=select.value;}); return cfg; }
     function update() {
       const result = buildRows(currentCfg(), rows, FT.Storage.state), summary = dialog.querySelector('#import-summary'), preview = dialog.querySelector('#import-preview'), compared = dialog.querySelector('#import-compared');
       summary.textContent = result.rows.length + ' rows ready · ' + result.dups.length + ' duplicates skipped · ' + result.invalid.length + ' unreadable rows';
@@ -329,6 +355,19 @@
       }).length;
       dialog.querySelector('#import-map-summary').textContent = cats.length+' categories · '+mappedCount+' mapped · '+newCount+' would be new';
       preview.innerHTML = '<table><thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Amount</th><th>Description</th></tr></thead><tbody>' + result.rows.slice(0, 6).map(function (x) { return '<tr><td>' + FT.ui.esc(x.date) + '</td><td>' + FT.ui.esc(x.type) + '</td><td>' + FT.ui.esc(x.category) + '</td><td>' + FT.ui.fmt(x.amount) + '</td><td>' + FT.ui.esc(x.note) + '</td></tr>'; }).join('') + '</tbody></table>';
+      if (FT.Links) {
+        const linkPanel=dialog.querySelector('#import-link-panel');
+        linkPanel.innerHTML='<p>Rows skipped because a payment already exists: <strong>'+result.existingLinked.length+'</strong></p>'+
+          '<div class="table-scroll"><table><thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Link</th></tr></thead><tbody>'+result.rows.slice(0,40).map(function(tx){
+            const row={date:tx.date,type:tx.type,amount:tx.amount,note:tx.note,accountId:tx.accountId||currentCfg().accountId};
+            const options=FT.Links.options(FT.Storage.state,row);
+            const current=tx.link?tx.link.key:'';
+            return '<tr><td>'+FT.ui.esc(tx.date)+'</td><td>'+FT.ui.esc(tx.note)+'</td><td>'+FT.ui.fmt(tx.amount)+'</td><td><select data-link-src="'+tx.src+'" aria-label="Link row"><option value="">— none —</option>'+options.map(function(option){
+              const suggested=tx.suggest&&tx.suggest.key===option.value?'Possible: '+option.label:option.label;
+              return '<option value="'+FT.ui.esc(option.value)+'" '+(current===option.value?'selected':'')+'>'+FT.ui.esc(suggested)+'</option>';
+            }).join('')+'</select></td></tr>';
+          }).join('')+'</tbody></table></div>';
+      }
       if (!currentCfg().accountId) { compared.textContent = ''; return; }
       const account = FT.Accounts && FT.Accounts.findTarget ? FT.Accounts.findTarget(FT.Storage.state, currentCfg().accountId) : null, card = account && account.kind === 'card', gapAmount = result.rows.reduce(function (s, x) { return s + (x.type === 'income' ? x.amount : -x.amount) * (card ? -1 : 1); }, 0), currentBalance = account ? Number(card ? account.obj.outstanding : account.obj.balance) || 0 : 0;
       compared.innerHTML = '<h3>Compared with ' + FT.ui.esc(account ? account.name : 'selected account') + '</h3><p>' + result.rows.length + ' statement row(s) not yet recorded; ' + result.appOnly.length + ' recorded transaction(s) not on the statement (' + FT.ui.fmt(result.appOnly.reduce(function (s, x) { return s + (x.type === 'income' ? x.amount : -x.amount); }, 0)) + ').</p>' + (result.appOnly.length ? '<ul>' + result.appOnly.slice(0, 3).map(function (x) { return '<li>' + FT.ui.esc(x.date + ' · ' + x.type + ' · ' + (x.note || x.category)) + ' · ' + FT.ui.fmt(x.amount) + '</li>'; }).join('') + '</ul>' : '') + (result.closing ? '<p>Statement closing balance: ' + FT.ui.fmt(result.closing.balance) + ' (' + FT.ui.esc(result.closing.date) + '). Current recorded balance: ' + FT.ui.fmt(currentBalance) + '. Expected after importing new rows: ' + FT.ui.fmt(currentBalance + gapAmount) + '. Remaining gap: ' + FT.ui.fmt(result.closing.balance - (currentBalance + gapAmount)) + '.</p>' : '') + (FT.Statements ? '<label><input type="checkbox" id="import-reconcile"> Open reconcile dialog after import</label>' : '');
@@ -346,19 +385,30 @@
       }});
     });
     dialog.addEventListener('input', update); dialog.addEventListener('change', update); update();
-    form.onsubmit = function (event) { event.preventDefault(); const cfg = currentCfg(), result = buildRows(cfg, rows, FT.Storage.state); try { FT.Storage.commit(function (state) {
+    form.onsubmit = function (event) { event.preventDefault(); const cfg = currentCfg(), result = buildRows(cfg, rows, FT.Storage.state); let linkedCount=0; try { FT.Storage.commit(function (state) {
       const categorySet = new Set((state.budget || []).map(function (x) { return x.name.toLowerCase(); }));
+      result.rows.forEach(function (tx) {
+        if (!cfg.linkRows || !tx.link || tx.link.exists) return;
+        const age=Math.abs(Date.now()-Date.parse(tx.date+'T00:00:00'))/86400000;
+        const applyLinks=cfg.applyLinks && (age<=60 || Object.prototype.hasOwnProperty.call(cfg.linkOverrides||{},String(tx.src)));
+        const link=FT.Links.resolve(state,{date:tx.date,type:tx.type,amount:tx.amount,note:tx.note,accountId:tx.accountId||cfg.accountId},tx.link.key);
+        if(link){
+          const handled=FT.Links.apply(state,{date:tx.date,type:tx.type,amount:tx.amount,note:tx.note,accountId:tx.accountId||cfg.accountId},link,{accountId:tx.accountId||cfg.accountId,adjust:cfg.accountId&&dialog.querySelector('#import-adjust').checked,applyLinks:applyLinks});
+          if(handled){linkedCount++;tx.linkHandled=true;}
+        }
+      });
       if (dialog.querySelector('#import-create-cats').checked) result.rows.forEach(function (tx) {
+        if (tx.linkHandled) return;
         if (tx.type === 'expense') {
           if (FT.Statements && typeof FT.Statements.normalizeCategory === 'function') tx.category = FT.Statements.normalizeCategory(tx.category, state);
           if (FT.Statements && typeof FT.Statements.isSystemCategory === 'function' && FT.Statements.isSystemCategory(tx.category)) return;
         }
         if (tx.type === 'expense' && !categorySet.has(tx.category.toLowerCase())) { state.budget.push({ id: FT.Storage.uid('budget'), name: tx.category, type: 'expense', amount: 0, icon: '📄', rollover: false }); categorySet.add(tx.category.toLowerCase()); }
       });
-      result.rows.forEach(function (tx) { state.expenses.push(tx); });
-      if (cfg.accountId && dialog.querySelector('#import-adjust').checked && FT.Accounts && FT.Accounts.adjust) result.rows.forEach(function (tx) { FT.Accounts.adjust(state, cfg.accountId, tx.type === 'income' ? tx.amount : -tx.amount); });
+      result.rows.forEach(function (tx) { if (!tx.linkHandled) state.expenses.push(tx); });
+      if (cfg.accountId && dialog.querySelector('#import-adjust').checked && FT.Accounts && FT.Accounts.adjust) result.rows.forEach(function (tx) { if (!tx.linkHandled) FT.Accounts.adjust(state, cfg.accountId, tx.type === 'income' ? tx.amount : -tx.amount); });
       state.settings.lastStatementImport = new Date().toISOString().slice(0, 10);
-    }); closeDialog(dialog); if (FT.ui.toast) FT.ui.toast('Imported ' + result.rows.length + ' transaction(s).', 'ok'); if (dialog.querySelector('#import-reconcile') && dialog.querySelector('#import-reconcile').checked && FT.Statements && FT.Statements.reconcile) FT.Statements.reconcile(cfg.accountId, result.closing); } catch (error) { dialog.querySelector('#import-error').textContent = error.message || String(error); } };
+    }); closeDialog(dialog); if (FT.ui.toast) FT.ui.toast('Imported ' + result.rows.length + ' transaction(s)' + (linkedCount ? ' (' + linkedCount + ' linked)' : '') + '.', 'ok'); if (dialog.querySelector('#import-reconcile') && dialog.querySelector('#import-reconcile').checked && FT.Statements && FT.Statements.reconcile) FT.Statements.reconcile(cfg.accountId, result.closing); } catch (error) { dialog.querySelector('#import-error').textContent = error.message || String(error); } };
     showDialog(dialog); return dialog;
   }
   function start() {

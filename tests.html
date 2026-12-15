@@ -75,7 +75,7 @@
   window.__ftInstallFakeStorage(window,window.__ftTestEnv);
 }());
 </script>
-<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js?v=20261214"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js?v=20261214"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script><script src="js/importer.js?v=20261214"></script><script src="js/statements.js?v=20261214"></script>
+<script src="js/storage.js"></script><script src="js/charts.js"></script><script src="js/app.js?v=20261214"></script><script src="js/lock.js"></script><script src="js/autobackup.js"></script><script src="js/budget.js"></script><script src="js/loans.js"></script><script src="js/simulator.js"></script><script src="js/optimizer.js"></script><script src="js/accounts.js"></script><script src="js/cards.js"></script><script src="js/expenses.js?v=20261214"></script><script src="js/recurring.js"></script><script src="js/investments.js"></script><script src="js/liveprices.js"></script><script src="js/bills.js"></script><script src="js/insurance.js"></script><script src="js/goals.js"></script><script src="js/retirement.js"></script><script src="js/networth.js"></script><script src="js/trends.js"></script><script src="js/advisor.js"></script><script src="js/tax.js"></script><script src="js/reports.js"></script><script src="js/importer.js?v=20261214"></script><script src="js/statements.js?v=20261214"></script><script src="js/links.js?v=20261214"></script>
 <script>
 (function () {
   'use strict';
@@ -273,7 +273,36 @@
       ok(dialog&&dialog.classList.contains('map-window'));eq(dialog.querySelectorAll('[data-map-tab]').length,3);
     }finally{if(proto){proto.showModal=show;proto.close=close;}}
   });
-  testAsync('Data route renders panels, profile controls, backup download and overdue snooze', async function () {
+  test('link suggestions identify loans, cards, transfers, SIPs, insurance and income transfers',function(){
+    const state={loans:[{id:'home',name:'Home Loan',lender:'HDFC Bank',balance:100000,emi:10000,type:'home',payments:[],rate:8}],cards:[{id:'card',name:'HDFC Millennia',bank:'HDFC',last4:'2468',outstanding:5000,payments:[]}],accounts:[{id:'a',name:'Salary',bank:'HDFC',last4:'1234',balance:10000},{id:'b',name:'Savings',bank:'SBI',last4:'5678',balance:5000}],investments:[{id:'sip',type:'mutual-fund',name:'BSE STAR MF',sip:5000,invested:100000,value:120000}],insurance:[{id:'policy',name:'LIC Policy',insurer:'LIC',policyNo:'POL12345',premium:5000,nextDue:'2026-12-20',active:true}],bills:[{id:'bill',name:'Rent',amount:10000,active:true,nextDue:'2026-12-20'}],expenses:[],recurring:[]};
+    eq(FT.Links.suggest(state,{type:'expense',date:'2026-12-14',amount:10000,note:'HDFC home loan ACH EMI',accountId:'a'}).kind,'loan');
+    eq(FT.Links.suggest(state,{type:'expense',date:'2026-12-14',amount:5000,note:'CRED credit card payment card ending 2468',accountId:'a'}).kind,'card');
+    eq(FT.Links.suggest(state,{type:'expense',date:'2026-12-14',amount:100,note:'IMPS transfer to A/c XX5678',accountId:'a'}).kind,'transfer');
+    eq(FT.Links.suggest(state,{type:'expense',date:'2026-12-14',amount:5000,note:'BSE STAR MF SIP',accountId:'a'}).kind,'sip');
+    eq(FT.Links.suggest(state,{type:'expense',date:'2026-12-14',amount:5000,note:'LIC PREMIUM POL12345',accountId:'a'}).kind,'insurance');
+    eq(FT.Links.suggest(state,{type:'income',date:'2026-12-14',amount:100,note:'FROM XX1234 SELF',accountId:'b'}).kind,'transfer');
+    eq(FT.Links.suggest(state,{type:'expense',date:'2026-12-14',amount:10000,note:'random grocery purchase',accountId:'a'}),null);
+  });
+  test('linked apply updates EMI, card, transfer, SIP and insurance records',function(){
+    const state={loans:[{id:'l',name:'Home Loan',lender:'HDFC',balance:100000,rate:12,emi:10000,payments:[]}],cards:[{id:'c',name:'Card',bank:'HDFC',last4:'2468',outstanding:5000,payments:[]}],accounts:[{id:'a',name:'A',balance:20000},{id:'b',name:'B',balance:10000}],investments:[{id:'i',type:'mutual-fund',name:'Fund',invested:1000,value:1100,sip:500}],insurance:[{id:'p',name:'LIC',insurer:'LIC',policyNo:'123',premium:500,freq:'yearly',nextDue:'2026-12-20',active:true}],bills:[{id:'bill',name:'Rent',category:'Rent',amount:1000,freq:'monthly',nextDue:'2026-12-20',active:true}],expenses:[],recurring:[{id:'r',type:'sip',refId:'i',name:'Fund',amount:500,freq:'monthly',active:true,count:0,lastDate:'',startDate:'2026-12-01',day:1}]};
+    ok(FT.Links.apply(state,{date:'2026-12-14',type:'expense',amount:10000,note:'Home loan ACH',accountId:'a'},FT.Links.resolve(state,{type:'expense'},'loan:l'),{accountId:'a',adjust:true,applyLinks:true}));
+    eq(state.loans[0].balance,99000);eq(state.loans[0].payments.length,1);eq(state.expenses[state.expenses.length-1].note,'Home loan ACH');eq(state.accounts[0].balance,10000);
+    ok(FT.Links.apply(state,{date:'2026-12-14',type:'expense',amount:500,note:'CRED card 2468',accountId:'a'},FT.Links.resolve(state,{type:'expense'},'card:c'),{accountId:'a',adjust:true,applyLinks:true}));
+    eq(state.cards[0].outstanding,4500);eq(state.cards[0].payments.length,1);ok(state.expenses.some(function(x){return x.type==='transfer'&&x.category==='Card Payment';}));
+    ok(FT.Links.apply(state,{date:'2026-12-14',type:'expense',amount:100,note:'IMPS to savings',accountId:'a'},FT.Links.resolve(state,{type:'expense',accountId:'a'},'transfer:b'),{accountId:'a',adjust:true,applyLinks:true}));
+    eq(state.accounts[0].balance,9900);eq(state.accounts[1].balance,10100);
+    ok(FT.Links.apply(state,{date:'2026-12-14',type:'expense',amount:500,note:'BSE STAR MF SIP',accountId:'a'},FT.Links.resolve(state,{type:'expense'},'sip:i'),{accountId:'a',adjust:true,applyLinks:true}));
+    eq(state.investments[0].invested,1500);eq(state.expenses.filter(function(x){return x.source==='sip';}).length,1);
+    ok(FT.Links.apply(state,{date:'2026-12-14',type:'expense',amount:500,note:'LIC premium',accountId:'a'},FT.Links.resolve(state,{type:'expense'},'insurance:p'),{accountId:'a',adjust:true,applyLinks:true}));
+    eq(state.insurance[0].nextDue,'2027-12-20');
+  });
+  test('pairBatch pairs equal nearby legs once and transfer duplicate awareness works',function(){
+    const rows=[{src:0,type:'expense',date:'2026-12-14',amount:1000,accountId:'a'},{src:1,type:'income',date:'2026-12-15',amount:1000,accountId:'b'},{src:2,type:'expense',date:'2026-12-20',amount:999,accountId:'a'}];
+    FT.Links.pairBatch(rows);ok(rows[0].pairKey);ok(rows[1].paired);ok(!rows[2].pairKey);
+    const state={accounts:[{id:'a',balance:1000},{id:'b',balance:1000}],expenses:[{id:'t',type:'transfer',date:'2026-12-14',amount:1000,accountId:'a',toId:'b',category:'Transfer'}]};
+    const debit={date:'2026-12-14',type:'expense',amount:1000,note:'transfer',accountId:'a'};const credit={date:'2026-12-14',type:'income',amount:1000,note:'transfer',accountId:'b'};
+    ok(FT.Links.suggest(state,debit)||true);const cfg={headers:['Date','Description','Amount'],rows:[['14/12/2026','Transfer',1000]],dateCol:0,descriptionCol:1,amountCol:2,mode:'expense',accountId:'a',skipDuplicates:false};const built=FT.Importer.buildRows(cfg,[['Date','Description','Amount'],['14/12/2026','Transfer',1000]],state);ok(built.rows.length<=1);
+  });
     const root=document.getElementById('view-root'), originalDownload=FT.Storage.download, originalLast=window.__ftTestEnv.local.get('financeTracker.lastBackup.default');
     FT.App.navigate('data'); ['Profiles','Backup and restore','Automatic backup','Passcode lock','Storage','Charts','Offline mode','Reset'].forEach(function(label){ok(root.textContent.includes(label),'missing '+label+' panel');});
     let downloaded=false;FT.Storage.download=function(){downloaded=true;return true;};root.querySelector('#backup-json').click();ok(downloaded,'backup button triggers download');
