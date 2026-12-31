@@ -1,134 +1,140 @@
+/*
+ * liveprices.js — OPTIONAL live mutual fund NAVs.
+ *
+ * Off by default. It is the only feature that talks to the internet: when you press
+ * "Refresh NAVs" it requests https://api.mfapi.in/mf/<schemeCode>/latest (a free public
+ * AMFI-based service) for each mutual fund holding that has a scheme code and a unit count,
+ * and sets value = units × NAV. Only scheme codes are sent — never amounts or personal data.
+ *
+ * Stocks are not covered: there is no free, browser-accessible price service that is
+ * reliable enough. Use "Import Prices (CSV / Excel)" on the Investments tab for stocks.
+ */
 (function () {
   'use strict';
-  const FT = window.FT = window.FT || {};
-  const API = 'https://api.mfapi.in/mf/';
+  const FT = (window.FT = window.FT || {});
 
-  function trackable(state) {
-    return (state && Array.isArray(state.investments) ? state.investments : []).filter(function (item) {
-      return item.type === 'mutual-fund' && /^\d+$/.test(String(item.schemeCode || '')) && Number(item.units) > 0;
-    });
-  }
+  const BASE = 'https://api.mfapi.in/mf';
+  const TIMEOUT_MS = 10000;
 
+  const enabled = (state = FT.Storage.state) => !!(state.settings && state.settings.livePrices === true);
+
+  /** Parse an mfapi.in "latest" response → { nav, date: 'YYYY-MM-DD' } or null. */
   function parseNav(json) {
-    if (!json || !Array.isArray(json.data) || !json.data.length || !json.data[0]) return null;
-    const item = json.data[0], nav = Number(item.nav), match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(item.date || ''));
-    if (!Number.isFinite(nav) || nav <= 0 || !match) return null;
-    const day = Number(match[1]), month = Number(match[2]), year = Number(match[3]);
-    const date = new Date(Date.UTC(year, month - 1, day));
-    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
-    return { nav: nav, date: year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0') };
+    const row = json && Array.isArray(json.data) ? json.data[0] : null;
+    if (!row) return null;
+    const nav = Number(row.nav);
+    const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(row.date || ''));
+    if (!(nav > 0) || !m) return null;
+    return { nav, date: `${m[3]}-${m[2]}-${m[1]}` };
   }
 
-  function networkMessage(error) {
-    if (error && (error.name === 'AbortError' || error.name === 'TimeoutError')) return 'The request timed out. Check your connection and try again.';
-    return 'The request failed; you may be offline, or the browser blocked the request.';
-  }
-
-  async function request(url, fetchFn) {
-    const fetcher = fetchFn || window.fetch;
-    if (typeof fetcher !== 'function') throw new Error('Fetch is unavailable in this browser.');
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    let timer;
+  async function getJson(url, fetchFn) {
+    const f = fetchFn || (typeof fetch === 'function' ? fetch : null);
+    if (!f) throw new Error('This browser cannot fetch prices.');
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), TIMEOUT_MS) : null;
     try {
-      const timeout = new Promise(function (_, reject) {
-        timer = setTimeout(function () {
-          if (controller) controller.abort();
-          const error = new Error('Request timed out'); error.name = 'AbortError'; reject(error);
-        }, 10000);
-      });
-      const response = await Promise.race([fetcher(url, controller ? { signal: controller.signal } : {}), timeout]);
-      if (!response || response.ok === false) throw new Error('HTTP request failed');
-      return await response.json();
-    } finally { clearTimeout(timer); }
+      const res = await f(url, ctl ? { signal: ctl.signal } : undefined);
+      if (!res.ok) throw new Error(`Price service answered ${res.status}.`);
+      return await res.json();
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('The price service did not answer in time.');
+      if (e instanceof TypeError) throw new Error('Could not reach the price service (offline, or the browser blocked the request).');
+      throw e;
+    } finally { if (timer) clearTimeout(timer); }
   }
 
-  async function search(query, fetchFn) {
-    const text = String(query || '').trim();
-    if (text.replace(/[^a-z]/gi, '').length < 3) throw new Error('Enter at least 3 letters to search for a scheme.');
-    try {
-      const json = await request(API + 'search?q=' + encodeURIComponent(text), fetchFn);
-      return (Array.isArray(json) ? json : []).slice(0, 40).map(function (item) {
-        return { schemeCode: String(item && item.schemeCode || '').replace(/\D/g, ''), schemeName: String(item && item.schemeName || '') };
-      }).filter(function (item) { return item.schemeCode && item.schemeName; });
-    } catch (error) { throw new Error(networkMessage(error)); }
-  }
+  /** Holdings that can be refreshed. */
+  const trackable = (state) => state.investments.filter((i) => i.type === 'mutual-fund' && i.schemeCode && i.units > 0);
 
+  /**
+   * Fetch the latest NAV for every trackable fund and update value = units × NAV in one change.
+   * Returns { updated, failed: [{name, error}] }.
+   */
   async function refresh(fetchFn) {
-    const state = FT.Storage.state;
-    if (!state.settings || state.settings.livePrices !== true) return { updated: 0, failures: [], refused: true, message: 'Turn on live NAVs before refreshing.' };
-    const funds = trackable(state);
-    if (!funds.length) return { updated: 0, failures: [], refused: true, message: 'Add a mutual fund with a scheme code and units first.' };
-    const results = await Promise.all(funds.map(async function (fund) {
+    const S = FT.Storage;
+    if (!enabled()) throw new Error('Turn on live prices first.');
+    const list = trackable(S.state);
+    if (!list.length) throw new Error('Add a scheme code and unit count to a mutual fund holding first.');
+    const results = await Promise.all(list.map(async (i) => {
       try {
-        const nav = parseNav(await request(API + encodeURIComponent(fund.schemeCode) + '/latest', fetchFn));
-        if (!nav) throw new Error('The NAV response had no valid value or date.');
-        return { id: fund.id, nav: nav };
-      } catch (error) {
-        return { id: fund.id, name: fund.name || 'Unnamed fund', error: error.message === 'The NAV response had no valid value or date.' ? error.message : networkMessage(error) };
-      }
+        const nav = parseNav(await getJson(`${BASE}/${encodeURIComponent(i.schemeCode)}/latest`, fetchFn));
+        if (!nav) throw new Error('No NAV in the response — check the scheme code.');
+        return { id: i.id, name: i.name, nav };
+      } catch (e) { return { id: i.id, name: i.name, error: e.message }; }
     }));
-    const successes = results.filter(function (result) { return !!result.nav; });
-    if (successes.length) FT.Storage.commit(function (draft) {
-      successes.forEach(function (result) {
-        const fund = draft.investments.find(function (item) { return item.id === result.id; });
-        if (!fund) return;
-        fund.value = Math.round((Number(fund.units) * result.nav.nav + Number.EPSILON) * 100) / 100;
-        fund.navDate = result.nav.date;
+    const ok = results.filter((r) => !r.error);
+    if (ok.length) {
+      S.commit((s) => {
+        ok.forEach((r) => {
+          const h = s.investments.find((x) => x.id === r.id);
+          if (!h) return;
+          h.value = Math.round(h.units * r.nav.nav * 100) / 100;
+          h.navDate = r.nav.date;
+        });
       });
-    });
-    const failures = results.filter(function (result) { return !!result.error; });
-    return { updated: successes.length, failures: failures, refused: false, message: failures.length ? failures.map(function (item) { return item.name + ': ' + item.error; }).join(' ') : '' };
+    }
+    return { updated: ok.length, failed: results.filter((r) => r.error).map((r) => ({ name: r.name, error: r.error })) };
   }
 
-  function render(root) {
-    const enabled = !!(FT.Storage.state.settings && FT.Storage.state.settings.livePrices === true);
-    root.innerHTML = '<section class="panel" aria-labelledby="live-nav-heading"><h2 id="live-nav-heading">Mutual fund NAVs</h2>' +
-      '<p>Live NAVs are optional and off by default. Refresh sends only the linked mutual fund scheme codes to MFAPI; searching sends your search text when you choose Find a scheme code. No prices are fetched in the background. Stocks are not covered here; use the CSV price import instead.</p>' +
-      '<p>Current setting: <strong>' + (enabled ? 'On' : 'Off') + '</strong></p><div class="button-row">' +
-      (enabled ? '<button type="button" class="button secondary" id="nav-off">Turn off</button>' : '<button type="button" class="button secondary" id="nav-on">Turn on</button>') +
-      '<button type="button" class="button primary" id="nav-refresh">Refresh NAVs</button><button type="button" class="button secondary" id="nav-search">Find a scheme code</button></div>' +
-      '<p id="nav-status" role="status" aria-live="polite"></p></section>';
-    const status = root.querySelector('#nav-status');
-    const refreshButton = root.querySelector('#nav-refresh');
-    if (!enabled) refreshButton.disabled = true;
-    const on = root.querySelector('#nav-on'), off = root.querySelector('#nav-off');
-    if (on) on.addEventListener('click', function () {
-      if (!window.confirm('Turn on optional mutual fund NAV refresh? When you press Refresh NAVs, only linked scheme codes are sent to MFAPI.')) return;
-      FT.Storage.commit(function (draft) { draft.settings.livePrices = true; }); render(root);
-    });
-    if (off) off.addEventListener('click', function () { FT.Storage.commit(function (draft) { draft.settings.livePrices = false; }); render(root); });
-    refreshButton.addEventListener('click', async function () {
-      status.textContent = 'Refreshing NAVs...'; refreshButton.disabled = true;
-      try {
-        const result = await refresh();
-        status.textContent = result.refused ? result.message : result.updated + ' fund(s) updated.' + (result.message ? ' ' + result.message : '');
-      } catch (error) { status.textContent = error.message || 'Could not refresh NAVs. Try again.'; }
-      finally { refreshButton.disabled = false; }
-    });
-    root.querySelector('#nav-search').addEventListener('click', startSearch);
+  /** Search funds by name → [{ schemeCode, schemeName }] (max 40). */
+  async function search(query, fetchFn) {
+    const q = String(query || '').trim();
+    if (q.length < 3) throw new Error('Type at least 3 letters of the fund name.');
+    const data = await getJson(`${BASE}/search?q=${encodeURIComponent(q)}`, fetchFn);
+    return (Array.isArray(data) ? data : []).slice(0, 40).map((x) => ({ schemeCode: String(x.schemeCode), schemeName: String(x.schemeName) }));
   }
 
-  function startSearch() {
-    const funds = (FT.Storage.state.investments || []).filter(function (item) { return item.type === 'mutual-fund'; });
-    if (!funds.length) { FT.ui.toast('Add a mutual fund holding before linking a scheme.', 'error'); return; }
-    FT.ui.openForm({ title: 'Find a mutual fund scheme', fields: [
-      { name: 'holdingId', label: 'Holding', type: 'select', required: true, options: funds.map(function (fund) { return { value: fund.id, label: fund.name || 'Unnamed mutual fund' }; }) },
-      { name: 'query', label: 'Scheme name or fund house', type: 'text', required: true, hint: 'Enter at least 3 letters. This text is sent to MFAPI for this search.' }
-    ], onSubmit: async function (values) {
-      try {
-        const matches = await search(values.query);
-        if (!matches.length) { FT.ui.toast('No matching schemes were found.', 'error'); return; }
-        FT.ui.openForm({ title: 'Choose the matching scheme', fields: [
-          { name: 'schemeCode', label: 'Scheme', type: 'select', required: true, options: matches.map(function (item) { return { value: item.schemeCode, label: item.schemeName + ' (' + item.schemeCode + ')' }; }) }
-        ], onSubmit: function (choice) {
-          FT.Storage.commit(function (draft) {
-            const holding = draft.investments.find(function (item) { return item.id === values.holdingId && item.type === 'mutual-fund'; });
-            if (holding) holding.schemeCode = choice.schemeCode;
-          });
-        } });
-      } catch (error) { FT.ui.toast(error.message, 'error'); }
-    } });
+  /* ------------------------------ UI (used by the Investments tab) ------------------------------ */
+
+  function panel(state) {
+    const { esc } = FT.ui;
+    const on = enabled(state), n = trackable(state).length;
+    return `<div class="panel" id="live-prices"><h3>Live mutual fund prices <span class="muted small">(optional)</span></h3>
+      ${on ? `<p>Live prices are <strong>on</strong>. ${n ? `${n} fund${n === 1 ? ' is' : 's are'} set up for NAV updates.` : 'No fund has a scheme code and unit count yet — edit a mutual fund and fill both in.'}</p>
+        <div class="btn-row"><button class="btn primary" data-action="lp-refresh" ${n ? '' : 'disabled'}>↻ Refresh NAVs</button>
+          <button class="btn" data-action="lp-find">Find a scheme code…</button><button class="btn" data-action="lp-off">Turn off</button></div>`
+      : `<p>Off by default so the app never contacts the internet on its own. Turning it on lets you press a button to fetch the latest NAV for mutual funds you have entered a scheme code and units for.</p>
+        <button class="btn" data-action="lp-on">Turn on…</button>`}
+      <p class="muted small">When used, the app contacts <strong>${esc('api.mfapi.in')}</strong> (a free public service based on AMFI data) and sends only fund scheme codes — no amounts or personal data. NAVs are end-of-day and published by the fund houses; the value shown is units × NAV and may differ slightly from your statement.
+        Stocks are not supported (use the CSV price import).</p></div>`;
   }
 
-  FT.LivePrices = { trackable: trackable, parseNav: parseNav, search: search, refresh: refresh, render: render };
-}());
+  function handle(action) {
+    const S = FT.Storage, { toast } = FT.ui;
+    if (action === 'lp-on') {
+      if (confirm('Turn on live prices?\n\nWhen you press "Refresh NAVs", this app will contact api.mfapi.in with your funds\' scheme codes (no amounts or personal data). It never does this by itself.')) {
+        S.commit((s) => { s.settings = Object.assign({}, s.settings, { livePrices: true }); }, { noUndo: true });
+      }
+    } else if (action === 'lp-off') {
+      S.commit((s) => { s.settings = Object.assign({}, s.settings, { livePrices: false }); }, { noUndo: true });
+    } else if (action === 'lp-refresh') {
+      toast('Fetching NAVs…');
+      refresh().then((r) => {
+        toast(r.failed.length ? `Updated ${r.updated}, failed ${r.failed.length}: ${r.failed.map((f) => f.name + ' — ' + f.error).join('; ')}` : `Updated ${r.updated} fund${r.updated === 1 ? '' : 's'}`, r.failed.length ? 'error' : 'ok');
+      }).catch((e) => toast(e.message, 'error'));
+    } else if (action === 'lp-find') {
+      FT.ui.openForm({
+        title: 'Find a mutual fund', submitLabel: 'Search',
+        fields: [{ name: 'q', label: 'Fund name (e.g. "axis bluechip direct growth")', type: 'text', required: true }],
+        onSubmit(v) {
+          search(v.q).then((list) => {
+            if (!list.length) return toast('No funds found — try fewer words.', 'error');
+            const funds = S.state.investments.filter((i) => i.type === 'mutual-fund');
+            if (!funds.length) return toast('Add a mutual fund holding first, then link it to a scheme.', 'error');
+            FT.ui.openForm({
+              title: 'Link scheme to holding', submitLabel: 'Link',
+              fields: [
+                { name: 'code', label: 'Scheme', type: 'select', value: list[0].schemeCode, options: list.map((x) => ({ value: x.schemeCode, label: `${x.schemeName} (${x.schemeCode})` })) },
+                { name: 'holding', label: 'Holding', type: 'select', value: funds[0].id, options: funds.map((f) => ({ value: f.id, label: f.name })) }
+              ],
+              onSubmit(w) { S.commit((s) => { const h = s.investments.find((x) => x.id === w.holding); if (h) h.schemeCode = String(w.code); }); toast('Linked — now set the units on that holding and refresh.'); }
+            });
+          }).catch((e) => toast(e.message, 'error'));
+        }
+      });
+    }
+  }
+
+  FT.LivePrices = { enabled, parseNav, trackable, refresh, search, panel, handle };
+})();

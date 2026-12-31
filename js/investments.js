@@ -1,20 +1,399 @@
-(function(){'use strict';const FT=window.FT=window.FT||{};const TYPES=['stock','mutual-fund','fd','ppf','epf','nps','gold'];
-function invested(i){return i.type==='stock'?(+i.quantity||0)*(+i.buyPrice||0):(+i.invested||0);}function value(i){return i.type==='stock'?(+i.quantity||0)*(+i.currentPrice||0):(+i.value||0);}
-function stockMetrics(i){const cost=invested(i),current=value(i),gain=current-cost;return{invested:cost,value:current,gain:gain,gainPct:cost?gain/cost*100:0,cagr:cagr(cost,current,i.buyDate||i.since)};}
-function totalByType(state){const out={};(state.investments||[]).forEach(function(i){out[i.type]=out[i.type]||{invested:0,value:0};out[i.type].invested+=invested(i);out[i.type].value+=value(i);});return out;}
-function monthlySip(state){return(state.investments||[]).reduce(function(s,i){return s+(i.type==='stock'?0:+i.sip||0);},0);}
-function portfolio(state,filter){const list=(state.investments||[]).filter(function(i){return!filter||i.type===filter;}),cost=list.reduce(function(s,i){return s+invested(i);},0),current=list.reduce(function(s,i){return s+value(i);},0),gain=current-cost;return{invested:cost,current:current,value:current,gain:gain,gainPct:cost?gain/cost*100:0,monthlySip:list.reduce(function(s,i){return s+(i.type==='stock'?0:+i.sip||0);},0)};}
-function typeLabel(t){return({'stock':'Stocks','mutual-fund':'Mutual funds',fd:'Fixed deposits',ppf:'PPF',epf:'EPF',nps:'NPS',gold:'Gold'})[t]||t;}
-function cagr(cost,current,since,today){cost=+cost;current=+current;if(!(cost>0&&current>=0)||!since)return null;const days=(Date.parse((today||new Date().toISOString().slice(0,10))+'T00:00:00')-Date.parse(since+'T00:00:00'))/86400000;if(!isFinite(days)||days<30)return null;return(Math.pow(current/cost,365.25/days)-1)*100;}
-function xirr(flows){if(!Array.isArray(flows)||!flows.some(function(x){return x.amount<0;})||!flows.some(function(x){return x.amount>0;}))return null;const start=Math.min.apply(null,flows.map(function(x){return Date.parse(x.date);}));function npv(rate){return flows.reduce(function(s,x){return s+x.amount/Math.pow(1+rate,(Date.parse(x.date)-start)/86400000/365.25);},0);}let lo=-.99,hi=10;if(npv(lo)*npv(hi)>0)return null;for(let i=0;i<200;i++){const mid=(lo+hi)/2,v=npv(mid);if(Math.abs(v)<.000001)return mid*100;if(npv(lo)*v<=0)hi=mid;else lo=mid;}return((lo+hi)/2)*100;}
-function portfolioXirr(state){const flows=[];(state.investments||[]).forEach(function(i){const cost=invested(i),since=i.buyDate||i.since;if(cost>0&&since){flows.push({date:since,amount:-cost});flows.push({date:new Date().toISOString().slice(0,10),amount:value(i)});}});return xirr(flows);}
-function sipProjection(sip,annualPct,years,stepUpPct,existing){let contribution=+sip||0,investedTotal=+existing||0,valueTotal=+existing||0;const rate=Math.pow(1+(+annualPct||0)/100,1/12)-1,points=[{year:0,invested:investedTotal,value:valueTotal}];for(let m=1;m<=Math.min(100,Math.max(1,+years||1))*12;m++){valueTotal+=contribution;investedTotal+=contribution;valueTotal*=1+rate;if(m%12===0){points.push({year:m/12,invested:investedTotal,value:valueTotal});contribution*=1+(+stepUpPct||0)/100;}}return points;}
-function sipRequired(target,annualPct,years,stepUpPct,existing){target=+target||0;if((+existing||0)>=target)return 0;const projected=function(sip){const p=sipProjection(sip,annualPct,years,stepUpPct,existing);return p[p.length-1].value;};let lo=0,hi=Math.max(1,target);while(projected(hi)<target&&hi<1e15)hi*=2;if(projected(hi)<target)return null;for(let i=0;i<80;i++){const mid=(lo+hi)/2;if(projected(mid)>=target)hi=mid;else lo=mid;}return hi;}
-function allocation(state){const totals=portfolio(state),groups={};(state.investments||[]).forEach(function(i){const key=['stock','mutual-fund'].includes(i.type)?'equity':i.type==='gold'?'gold':'debt';groups[key]=(groups[key]||0)+value(i);});const targets=state.targetAlloc||{},sum=Object.keys(targets).reduce(function(s,k){return s+(+targets[k]||0);},0);return Object.keys(Object.assign({equity:0,debt:0,gold:0},groups,targets)).map(function(k){const actual=totals.current?((groups[k]||0)/totals.current*100):0,target=+targets[k]||0,want=totals.current*target/100,diff=want-(groups[k]||0);return{type:k,value:groups[k]||0,actual:actual,target:target,buy:sum?Math.max(0,diff):0,sell:sum?Math.max(0,-diff):0};});}
-function render(root){const state=FT.Storage.state,items=state.investments||[],p=portfolio(state),xirrValue=portfolioXirr(state);root.innerHTML='<section class="panel"><h1>Investments</h1><div class="card-grid"><article class="card">Invested <strong>'+FT.ui.fmt(p.invested)+'</strong></article><article class="card">Current value <strong>'+FT.ui.fmt(p.current)+'</strong></article><article class="card">Gain / loss <strong>'+FT.ui.fmt(p.gain)+'</strong> ('+FT.ui.pct(p.gainPct,1)+')</article><article class="card">Monthly SIP <strong>'+FT.ui.fmt(p.monthlySip)+'</strong></article><article class="card">Portfolio XIRR <strong>'+(xirrValue==null?'—':FT.ui.pct(xirrValue,2))+'</strong></article></div><button class="button primary" id="inv-add">Add holding</button> <button class="button secondary" id="inv-clear">Clear all</button> <button class="button secondary" id="inv-import-prices">Import prices (CSV / Excel)</button><h2>Stocks</h2><div class="table-scroll"><table><thead><tr><th>Symbol</th><th>Company</th><th>Qty</th><th>Buy</th><th>Current</th><th>P/L</th><th>P/L %</th><th>CAGR</th><th>Actions</th></tr></thead><tbody>'+items.filter(function(i){return i.type==='stock';}).map(function(i){const m=stockMetrics(i);return'<tr><td>'+FT.ui.esc(i.symbol||'')+'</td><td>'+FT.ui.esc(i.name)+'</td><td>'+i.quantity+'</td><td>'+FT.ui.fmt(i.buyPrice)+'</td><td>'+FT.ui.fmt(i.currentPrice)+'</td><td>'+FT.ui.fmt(m.gain)+'</td><td>'+FT.ui.pct(m.gainPct,1)+'</td><td>'+(m.cagr==null?'—':FT.ui.pct(m.cagr,1))+'</td><td><button class="button secondary" data-edit="'+FT.ui.esc(i.id)+'">Edit</button> <button class="button secondary" data-delete="'+FT.ui.esc(i.id)+'">Delete</button></td></tr>';}).join('')+'</tbody></table></div><h2>Other holdings</h2><div class="table-scroll"><table><thead><tr><th>Type</th><th>Name</th><th>Invested</th><th>Value</th><th>SIP</th><th>Actions</th></tr></thead><tbody>'+items.filter(function(i){return i.type!=='stock';}).map(function(i){const rules=FT.Recurring.sipRules(state,i.id),live=rules.filter(function(x){return x.live;})[0],next=live?FT.Recurring.nextOccurrence(live.rule,live.rule.lastDate||null):'';return'<tr><td>'+FT.ui.esc(typeLabel(i.type))+'</td><td>'+FT.ui.esc(i.name)+(i.navDate?'<small>NAV as of '+FT.ui.esc(i.navDate)+'</small>':'')+'</td><td>'+FT.ui.fmt(invested(i))+'</td><td>'+FT.ui.fmt(value(i))+'</td><td>'+FT.ui.fmt(i.sip)+(live?'<small>🔁 auto · next '+FT.ui.esc(next)+'</small>':rules.length?'<small>rule paused / finished</small>':i.sip>0?'<button class="button secondary" data-automate="'+FT.ui.esc(i.id)+'">Automate</button>':'')+'</td><td><button class="button secondary" data-edit="'+FT.ui.esc(i.id)+'">Edit</button> <button class="button secondary" data-delete="'+FT.ui.esc(i.id)+'">Delete</button></td></tr>';}).join('')+'</tbody></table></div><h2>Summary by type</h2><div id="inv-types"></div><h2>Target allocation</h2><button class="button secondary" id="alloc-set">Set targets</button><table><thead><tr><th>Type</th><th>Actual</th><th>Target</th><th>Action hint</th></tr></thead><tbody>'+allocation(state).map(function(a){return'<tr><td>'+FT.ui.esc(a.type)+'</td><td>'+FT.ui.pct(a.actual,1)+'</td><td>'+FT.ui.pct(a.target,1)+'</td><td>'+(a.buy?('Buy '+FT.ui.fmt(a.buy)):a.sell?('Sell '+FT.ui.fmt(a.sell)):'—')+'</td></tr>';}).join('')+'</tbody></table><div id="live-nav-panel"></div><h2>SIP calculator</h2><div class="sip-controls"><label>Monthly SIP <input id="sip-amount" type="number" min="0" value="10000"></label><label>Expected return % <input id="sip-return" type="number" value="12"></label><label>Years <input id="sip-years" type="number" min="1" max="100" value="10"></label><label>Annual step-up % <input id="sip-step" type="number" min="0" value="0"></label><label><input id="sip-existing" type="checkbox"> Include current mutual funds</label><p id="sip-target-result"></p><canvas id="sip-chart" data-height="260"></canvas><label>Target amount <input id="sip-target" type="number" min="0"></label><p id="sip-needed"></p></div><h2>Summary</h2><div id="inv-by-type"></div></section>';
-if(FT.LivePrices)FT.LivePrices.render(root.querySelector('#live-nav-panel'));root.querySelector('#inv-add').onclick=function(){form();};root.querySelector('#inv-import-prices').onclick=function(){if(FT.Importer)FT.Importer.startPrices();};function form(item){item=item||{};FT.ui.openForm({title:item.id?'Edit holding':'Add holding',fields:[{name:'type',label:'Type',type:'select',value:item.type||'stock',options:TYPES.map(function(t){return{value:t,label:typeLabel(t)};})},{name:'name',label:'Company / holding name',type:'text',required:true,value:item.name||''},{name:'symbol',label:'Symbol (stocks)',type:'text',value:item.symbol||''},{name:'quantity',label:'Quantity (stocks)',type:'number',min:0,value:item.quantity==null?'':item.quantity},{name:'buyPrice',label:'Buy price (stocks)',type:'number',min:0,value:item.buyPrice==null?'':item.buyPrice},{name:'currentPrice',label:'Current price (stocks)',type:'number',min:0,value:item.currentPrice==null?'':item.currentPrice},{name:'priceDate',label:'Price date',type:'date',value:item.priceDate||''},{name:'invested',label:'Invested amount',type:'number',min:0,value:item.invested==null?'':item.invested},{name:'value',label:'Current value (manual edit clears NAV date)',type:'number',min:0,value:item.value==null?'':item.value},{name:'sip',label:'Monthly SIP'+(FT.Recurring.sipRules(state,item.id).some(function(x){return x.live;})?' (follows its recurring rule)':''),type:'number',min:0,value:item.sip==null?'':item.sip},{name:'since',label:'Invested since / buy date',type:'date',value:item.since||item.buyDate||''},{name:'maturityDate',label:'Maturity date',type:'date',value:item.maturityDate||''},{name:'schemeCode',label:'Mutual fund scheme code (optional)',type:'text',hint:'Digits only; link a mutual fund scheme for NAV refresh.',value:item.schemeCode||''},{name:'units',label:'Mutual fund units (optional)',type:'number',min:0,value:item.units==null?'':item.units}],onSubmit:function(v){const allRules=FT.Recurring.sipRules(FT.Storage.state,item.id),rules=allRules.filter(function(x){return x.live;});if(allRules.length&&+v.sip!==+item.sip){if(rules.length!==1)throw Error(rules.length?'Several live SIP rules control this holding.':'No live SIP rule controls this holding.');FT.Storage.commit(function(s){const r=s.recurring.find(function(x){return x.id===rules[0].rule.id;});if(r){const factor=FT.Recurring.monthlyEquivalent(r)/(+r.amount||1);r.amount=+v.sip/factor;}});}FT.Storage.commit(function(s){const next=Object.assign({},item,{id:item.id||FT.Storage.uid('investment'),type:v.type,name:v.name,symbol:v.symbol,quantity:+v.quantity||0,buyPrice:+v.buyPrice||0,currentPrice:+v.currentPrice||0,priceDate:v.priceDate,invested:+v.invested||0,value:+v.value||0,sip:+v.sip||0,since:v.since,buyDate:v.since,maturityDate:v.maturityDate,schemeCode:v.schemeCode,units:+v.units||0});if(v.value!==String(item.value||0))next.navDate='';const i=s.investments.findIndex(function(x){return x.id===next.id;});if(i<0)s.investments.push(next);else s.investments[i]=next;});}});}
-root.querySelectorAll('[data-edit]').forEach(function(b){b.onclick=function(){form(items.find(function(i){return i.id===b.dataset.edit;}));};});root.querySelectorAll('[data-delete]').forEach(function(b){b.onclick=function(){const inv=items.find(function(i){return i.id===b.dataset.delete;}),rules=FT.Recurring.sipRules(state,inv.id);if(confirm('Delete holding and its '+rules.length+' SIP rule(s)?'))FT.Storage.commit(function(s){s.investments=s.investments.filter(function(x){return x.id!==inv.id;});s.recurring=s.recurring.filter(function(r){return !(r.type==='sip'&&r.refId===inv.id);});});};});root.querySelector('#inv-clear').onclick=function(){if(confirm('Clear all holdings and linked SIP rules?'))FT.Storage.commit(function(s){const ids=s.investments.map(function(i){return i.id;});s.investments=[];s.recurring=s.recurring.filter(function(r){return !(r.type==='sip'&&ids.indexOf(r.refId)>=0);});});};
-root.querySelectorAll('[data-automate]').forEach(function(b){b.onclick=function(){const inv=items.find(function(x){return x.id===b.dataset.automate;});FT.ui.openForm({title:'Automate SIP',fields:[{name:'amount',label:'Monthly debit',type:'number',min:.01,required:true},{name:'accountId',label:'Debit account',type:'select',options:FT.Accounts.options(state)},{name:'day',label:'Day of month',type:'number',min:1,max:31},{name:'startDate',label:'Start date',type:'date',required:true}],onSubmit:function(v){FT.Storage.commit(function(s){s.recurring.push({id:FT.Storage.uid('recur'),type:'sip',refId:inv.id,category:'SIP',name:inv.name,amount:+v.amount,accountId:v.accountId,day:+v.day||1,freq:'monthly',startDate:v.startDate,active:true,count:0,lastDate:'',lastMonth:'',maxCount:0});});FT.Recurring.run();}});};});
-root.querySelector('#alloc-set').onclick=function(){FT.ui.openForm({title:'Target allocation (sum to 100 or all 0)',fields:['equity','debt','gold'].map(function(k){return{name:k,label:k+' %',type:'number',min:0,max:100,required:true};}),onSubmit:function(v){const values=[+v.equity,+v.debt,+v.gold],sum=values.reduce(function(a,b){return a+b;},0);if(sum!==0&&sum!==100)throw Error('Targets must total 100%, or all be 0%.');FT.Storage.commit(function(s){s.targetAlloc={equity:values[0],debt:values[1],gold:values[2]};});}});};
-const calc=function(){const existing=root.querySelector('#sip-existing').checked?items.filter(function(i){return i.type==='mutual-fund';}).reduce(function(s,i){return s+value(i);},0):0,points=sipProjection(+root.querySelector('#sip-amount').value,+root.querySelector('#sip-return').value,+root.querySelector('#sip-years').value,+root.querySelector('#sip-step').value,existing);FT.Charts.multiLine(root.querySelector('#sip-chart'),points.map(function(x){return String(x.year);}),[{name:'Invested',values:points.map(function(x){return x.invested;})},{name:'Projected value',values:points.map(function(x){return x.value;})}]);root.querySelector('#sip-target-result').textContent='Projected value: '+FT.ui.fmt(points[points.length-1].value);const target=+root.querySelector('#sip-target').value;root.querySelector('#sip-needed').textContent=target?'Required SIP: '+(sipRequired(target,+root.querySelector('#sip-return').value,+root.querySelector('#sip-years').value,+root.querySelector('#sip-step').value,existing)==null?'Not achievable':FT.ui.fmt(sipRequired(target,+root.querySelector('#sip-return').value,+root.querySelector('#sip-years').value,+root.querySelector('#sip-step').value,existing))):'';};root.querySelectorAll('.sip-controls input').forEach(function(x){x.addEventListener('input',calc);});calc();const by=totalByType(state);root.querySelector('#inv-by-type').innerHTML=Object.keys(by).map(function(k){return'<p>'+FT.ui.esc(typeLabel(k))+': '+FT.ui.fmt(by[k].value)+' current · '+FT.ui.fmt(by[k].invested)+' invested</p>';}).join('');}
-FT.Investments={TYPES:TYPES,invested:invested,value:value,stockMetrics:stockMetrics,totalByType:totalByType,monthlySip:monthlySip,portfolio:portfolio,typeLabel:typeLabel,cagr:cagr,xirr:xirr,portfolioXirr:portfolioXirr,sipProjection:sipProjection,sipRequired:sipRequired,allocation:allocation,render:render};FT.App.register({id:'investments',label:'Investments',render:render});}());
+/*
+ * investments.js — mutual funds, stocks, FD, PPF, EPF, NPS, gold.
+ */
+(function () {
+  'use strict';
+  const FT = (window.FT = window.FT || {});
+
+  const TYPES = [
+    { value: 'mutual-fund', label: 'Mutual Funds' },
+    { value: 'stock', label: 'Stocks' },
+    { value: 'fd', label: 'FD' },
+    { value: 'ppf', label: 'PPF' },
+    { value: 'epf', label: 'EPF' },
+    { value: 'nps', label: 'NPS' },
+    { value: 'gold', label: 'Gold' }
+  ];
+  const typeLabel = (t) => (TYPES.find((x) => x.value === t) || { label: t }).label;
+
+  /** Amount invested in one holding. */
+  function invested(i) {
+    return i.type === 'stock' ? Number(i.quantity) * Number(i.buyPrice) : Number(i.invested || 0);
+  }
+  /** Current value of one holding. */
+  function value(i) {
+    return i.type === 'stock' ? Number(i.quantity) * Number(i.currentPrice) : Number(i.value || 0);
+  }
+
+  /** Per-stock metrics. */
+  function stockMetrics(i) {
+    const inv = invested(i), cur = value(i);
+    return { invested: inv, current: cur, pl: cur - inv, plPct: inv > 0 ? ((cur - inv) / inv) * 100 : 0 };
+  }
+
+  /** Total of current values for one type. */
+  function totalByType(state, type) {
+    return state.investments.filter((i) => i.type === type).reduce((s, i) => s + value(i), 0);
+  }
+
+  function monthlySip(state) {
+    return state.investments.reduce((s, i) => s + (i.type === 'stock' ? 0 : Number(i.sip || 0)), 0);
+  }
+
+  function portfolio(state, filter) {
+    const list = filter ? state.investments.filter(filter) : state.investments;
+    const inv = list.reduce((s, i) => s + invested(i), 0);
+    const cur = list.reduce((s, i) => s + value(i), 0);
+    return { invested: inv, current: cur, gain: cur - inv, gainPct: inv > 0 ? ((cur - inv) / inv) * 100 : 0 };
+  }
+
+  /* ------------------------------ Returns & projections ------------------------------ */
+
+  const DAY = 86400000;
+
+  /** Compound annual growth rate in % from the start date, or null when it can't be computed (< 30 days, no cost). */
+  function cagr(investedAmt, currentValue, since, now = new Date()) {
+    if (!since || !(investedAmt > 0) || !(currentValue > 0)) return null;
+    const d = new Date(since + 'T00:00:00');
+    const years = (now - d) / (365.25 * DAY);
+    if (!(years >= 30 / 365.25)) return null;
+    return (Math.pow(currentValue / investedAmt, 1 / years) - 1) * 100;
+  }
+
+  /**
+   * XIRR in % for dated cash flows [{ date: Date, amount }] (outflows negative).
+   * Solved by bisection; returns null when there is no sign change (e.g. all inflows).
+   */
+  function xirr(flows) {
+    const f = flows.filter((c) => c.amount !== 0 && c.date instanceof Date && !isNaN(c.date));
+    if (f.length < 2 || !f.some((c) => c.amount < 0) || !f.some((c) => c.amount > 0)) return null;
+    const t0 = Math.min(...f.map((c) => c.date.getTime()));
+    const npv = (r) => f.reduce((sum, c) => sum + c.amount / Math.pow(1 + r, (c.date.getTime() - t0) / (365 * DAY)), 0);
+    let lo = -0.99, hi = 10;
+    let flo = npv(lo), fhi = npv(hi);
+    if (!isFinite(flo) || !isFinite(fhi) || flo * fhi > 0) return null;
+    for (let i = 0; i < 200; i++) {
+      const mid = (lo + hi) / 2, fm = npv(mid);
+      if (Math.abs(fm) < 1e-7) return mid * 100;
+      if (flo * fm < 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+    }
+    return ((lo + hi) / 2) * 100;
+  }
+
+  /** XIRR of all holdings that have a start date (cost at that date, today's value as the inflow). */
+  function portfolioXirr(state, now = new Date()) {
+    const dated = state.investments.filter((i) => i.since && invested(i) > 0);
+    if (!dated.length) return null;
+    const flows = dated.map((i) => ({ date: new Date(i.since + 'T00:00:00'), amount: -invested(i) }));
+    flows.push({ date: now, amount: dated.reduce((sum, i) => sum + value(i), 0) });
+    return xirr(flows);
+  }
+
+  /**
+   * Future value of a monthly SIP (invested at the start of each month).
+   * annualPct = expected return, stepUpPct = yearly SIP increase, existing = lump sum already invested.
+   * Returns yearly points [{ year, invested, value }] (year 0 = today).
+   */
+  function sipProjection(sip, annualPct, years, stepUpPct = 0, existing = 0) {
+    const r = annualPct / 1200;
+    let bal = existing, put = existing, cur = sip;
+    const out = [{ year: 0, invested: put, value: bal }];
+    for (let m = 1; m <= Math.round(years * 12); m++) {
+      bal = (bal + cur) * (1 + r);
+      put += cur;
+      if (m % 12 === 0) { out.push({ year: m / 12, invested: put, value: bal }); cur *= 1 + stepUpPct / 100; }
+    }
+    return out;
+  }
+
+  /** Monthly SIP needed to reach `target` in `years` at the given return (bisection; null if impossible). */
+  function sipRequired(target, annualPct, years, stepUpPct = 0, existing = 0) {
+    const fv = (p) => { const pr = sipProjection(p, annualPct, years, stepUpPct, existing); return pr[pr.length - 1].value; };
+    if (existing > 0 && fv(0) >= target) return 0;
+    let lo = 0, hi = Math.max(target, 1);
+    if (fv(hi) < target) return null;
+    for (let i = 0; i < 80; i++) { const mid = (lo + hi) / 2; if (fv(mid) < target) lo = mid; else hi = mid; }
+    return hi;
+  }
+
+  // Calculator inputs (kept while the page is open)
+  const calc = { sip: null, ret: 12, years: 10, step: 0, existing: false, target: 1000000 };
+
+  /* ------------------------------ View ------------------------------ */
+
+  function stockFields(i = {}) {
+    return [
+      { name: 'symbol', label: 'Symbol', type: 'text', required: true, value: i.symbol || '' },
+      { name: 'name', label: 'Company (optional)', type: 'text', value: i.name || '' },
+      { name: 'quantity', label: 'Quantity', type: 'number', required: true, min: 0, step: 'any', value: i.quantity },
+      { name: 'buyPrice', label: 'Buy Price (₹)', type: 'number', required: true, min: 0, step: 'any', value: i.buyPrice },
+      { name: 'currentPrice', label: 'Current Price (₹)', type: 'number', required: true, min: 0, step: 'any', value: i.currentPrice },
+      { name: 'since', label: 'Buy date (optional — enables CAGR / XIRR)', type: 'date', value: i.since || '' }
+    ];
+  }
+  function holdingFields(i = {}, linked = false) {
+    return [
+      { name: 'type', label: 'Type', type: 'select', value: i.type || 'mutual-fund', options: TYPES.filter((t) => t.value !== 'stock') },
+      { name: 'name', label: 'Name', type: 'text', required: true, value: i.name || '' },
+      { name: 'invested', label: 'Amount Invested (₹)', type: 'number', required: true, min: 0, step: 'any', value: i.invested },
+      { name: 'value', label: 'Current Value (₹)', type: 'number', required: true, min: 0, step: 'any', value: i.value },
+      { name: 'sip', label: linked ? 'Monthly SIP (₹) — follows its recurring rule' : 'Monthly SIP (₹)', type: 'number', min: 0, step: 'any', value: i.sip || 0,
+        hint: linked ? 'Changing this updates the recurring SIP rule on the Recurring tab.' : 'Use "Automate" in the table to post it every month by itself.' },
+      { name: 'since', label: 'Invested since (optional — enables CAGR / XIRR)', type: 'date', value: i.since || '' },
+      { name: 'schemeCode', label: 'Mutual fund scheme code (optional, for live NAV)', type: 'text', value: i.schemeCode || '', hint: 'Digits only. Use "Find a scheme code" in the Live prices panel below.' },
+      { name: 'units', label: 'Units held (optional, for live NAV)', type: 'number', min: 0, step: 'any', value: i.units || 0 },
+      { name: 'maturityDate', label: 'Maturity date (optional — FD etc., for reminders)', type: 'date', value: i.maturityDate || '' }
+    ];
+  }
+
+  const plClass = (n) => (n >= 0 ? 'pos' : 'neg');
+
+  function render(root) {
+    const { fmt, pct, esc } = FT.ui;
+    const S = FT.Storage;
+    const st = S.state;
+    const all = portfolio(st);
+    const stocks = st.investments.filter((i) => i.type === 'stock');
+    const others = st.investments.filter((i) => i.type !== 'stock');
+    const sp = portfolio(st, (i) => i.type === 'stock');
+
+    const cagrCell = (v) => (v === null ? '<span class="muted">—</span>' : `<span class="${plClass(v)}">${pct(v, 1)}</span>`);
+    const stockRows = stocks.map((i) => {
+      const m = stockMetrics(i);
+      return `<tr><td><strong>${esc(i.symbol)}</strong><div class="muted small">${esc(i.name || '')}</div></td>
+        <td class="num">${i.quantity}</td><td class="num">${fmt(i.buyPrice)}</td><td class="num">${fmt(i.currentPrice)}${i.priceDate ? `<div class="muted small">as of ${esc(i.priceDate)}</div>` : ''}</td>
+        <td class="num">${fmt(m.current)}</td><td class="num ${plClass(m.pl)}">${fmt(m.pl)}</td><td class="num ${plClass(m.pl)}">${pct(m.plPct, 2)}</td>
+        <td class="num">${cagrCell(cagr(m.invested, m.current, i.since))}</td>
+        <td class="actions"><button class="btn sm" data-action="edit-stock" data-id="${i.id}">Edit</button>
+        <button class="btn sm danger" data-action="delete" data-id="${i.id}">Delete</button></td></tr>`;
+    }).join('');
+
+    // SIP column: the amount, plus whether a recurring rule posts it (or a button to set one up)
+    const sipCell = (i) => {
+      const rs = FT.Recurring ? FT.Recurring.sipRules(st, i.id) : [];
+      const live = rs.find((x) => x.live);
+      if (live) {
+        const next = FT.Recurring.nextOccurrence(live.rule);
+        return `${fmt(i.sip)}<div class="muted small" title="Posted automatically by a recurring rule">🔁 auto${rs.filter((x) => x.live).length > 1 ? ` (${rs.filter((x) => x.live).length} rules)` : ''}${next ? ` · next ${esc(next)}` : ''}</div>`;
+      }
+      if (rs.length) return `${i.sip ? fmt(i.sip) : '—'}<div class="muted small">🔁 rule paused / finished</div>`;
+      return i.sip ? `${fmt(i.sip)}<div><button class="btn sm" data-action="auto-sip" data-id="${i.id}" title="Create a recurring rule that debits and invests it every month">Automate</button></div>` : '—';
+    };
+    const otherRows = others.map((i) => {
+      const gain = value(i) - invested(i);
+      return `<tr><td>${esc(i.name)}</td><td>${esc(typeLabel(i.type))}</td>
+        <td class="num">${fmt(invested(i))}</td><td class="num">${fmt(value(i))}${i.navDate ? `<div class="muted small">NAV as of ${esc(i.navDate)}</div>` : ''}</td>
+        <td class="num ${plClass(gain)}">${fmt(gain)}</td><td class="num">${sipCell(i)}</td>
+        <td class="num">${cagrCell(cagr(invested(i), value(i), i.since))}</td>
+        <td class="actions"><button class="btn sm" data-action="edit" data-id="${i.id}">Edit</button>
+        <button class="btn sm danger" data-action="delete" data-id="${i.id}">Delete</button></td></tr>`;
+    }).join('');
+
+    const byType = TYPES.map((t) => {
+      const p = portfolio(st, (i) => i.type === t.value);
+      return `<tr><td>${t.label}</td><td class="num">${fmt(p.invested)}</td><td class="num">${fmt(p.current)}</td>
+        <td class="num ${plClass(p.gain)}">${fmt(p.gain)}</td></tr>`;
+    }).join('');
+
+    const xi = portfolioXirr(st);
+
+    // Target allocation vs actual (by investment type, on current value)
+    const totalVal = all.current;
+    const targets = st.targetAlloc || {};
+    const hasTargets = Object.keys(targets).length > 0;
+    const allocRows = TYPES.map((t) => {
+      const cur = portfolio(st, (i) => i.type === t.value).current;
+      const actual = totalVal > 0 ? (cur / totalVal) * 100 : 0;
+      const target = targets[t.value] || 0;
+      const diff = target - actual;
+      const amt = (diff / 100) * totalVal;
+      const hint = !hasTargets ? '' : Math.abs(diff) < 1 ? '<span class="muted">on target</span>'
+        : diff > 0 ? `<span class="pos">Buy ${fmt(amt)}</span>` : `<span class="neg">Sell ${fmt(-amt)}</span>`;
+      return `<tr><td>${t.label}</td><td class="num">${pct(actual, 1)}</td><td class="num">${hasTargets ? pct(target, 1) : '—'}</td>
+        <td class="num ${Math.abs(diff) < 1 ? '' : diff > 0 ? 'pos' : 'neg'}">${hasTargets ? (diff >= 0 ? '+' : '') + diff.toFixed(1) + '%' : '—'}</td><td>${hint}</td></tr>`;
+    }).join('');
+
+    // SIP calculators
+    if (calc.sip === null) calc.sip = monthlySip(st) || 5000;
+    const existingVal = calc.existing ? totalByType(st, 'mutual-fund') : 0;
+    const proj = sipProjection(calc.sip, calc.ret, calc.years, calc.step, existingVal);
+    const last = proj[proj.length - 1];
+    const need = sipRequired(calc.target, calc.ret, calc.years, calc.step, existingVal);
+
+    root.innerHTML = `
+      <div class="view-head"><h2>Investments</h2>
+        <div><button class="btn" data-action="import-prices">⬆ Import Prices (CSV / Excel)</button>
+        <button class="btn danger" data-action="clear" ${st.investments.length ? '' : 'disabled'}>Clear All</button>
+        <button class="btn" data-action="add-stock">+ Add Stock</button>
+        <button class="btn primary" data-action="add">+ Add Investment</button></div></div>
+      <div class="cards small-cards">
+        <div class="card"><div class="label">Invested Value</div><div class="value">${fmt(all.invested)}</div></div>
+        <div class="card"><div class="label">Current Value</div><div class="value">${fmt(all.current)}</div></div>
+        <div class="card"><div class="label">Gain / Loss</div><div class="value ${plClass(all.gain)}">${fmt(all.gain)}</div><div class="muted small">${pct(all.gainPct, 2)}</div></div>
+        <div class="card"><div class="label">Monthly SIP</div><div class="value">${fmt(monthlySip(st))}</div></div>
+        <div class="card"><div class="label">Portfolio XIRR</div><div class="value ${xi !== null && xi < 0 ? 'neg' : 'pos'}">${xi === null ? '—' : pct(xi, 1)}</div>
+          <div class="muted small">${xi === null ? 'add start dates to holdings' : 'holdings with a start date'}</div></div>
+      </div>
+      <div class="panel"><h3>Stock Portfolio</h3>
+        <p class="muted">Invested ${fmt(sp.invested)} · Current ${fmt(sp.current)} · <span class="${plClass(sp.gain)}">${fmt(sp.gain)} (${pct(sp.gainPct, 2)})</span></p>
+        <div class="table-wrap"><table>
+        <thead><tr><th>Symbol</th><th class="num">Qty</th><th class="num">Buy</th><th class="num">Current</th><th class="num">Value</th><th class="num">P/L</th><th class="num">P/L %</th><th class="num" title="Needs a buy date">CAGR</th><th></th></tr></thead>
+        <tbody>${stockRows || '<tr><td colspan="9" class="empty">No stocks added.</td></tr>'}</tbody></table></div></div>
+      <div class="panel"><h3>Other Investments</h3><div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Type</th><th class="num">Invested</th><th class="num">Current</th><th class="num">Gain</th><th class="num">SIP / mo</th><th class="num" title="Needs an invested-since date">CAGR</th><th></th></tr></thead>
+        <tbody>${otherRows || '<tr><td colspan="8" class="empty">No investments added.</td></tr>'}</tbody></table></div></div>
+      <div class="panel"><h3>Summary by Type</h3><div class="table-wrap"><table>
+        <thead><tr><th>Type</th><th class="num">Invested</th><th class="num">Current</th><th class="num">Gain</th></tr></thead>
+        <tbody>${byType}</tbody></table></div></div>
+      <div class="panel"><div class="view-head"><h3>Target Allocation</h3><button class="btn sm" data-action="targets">Set targets</button></div>
+        <div class="table-wrap"><table>
+        <thead><tr><th>Type</th><th class="num">Actual</th><th class="num">Target</th><th class="num">Difference</th><th>To rebalance</th></tr></thead>
+        <tbody>${allocRows}</tbody></table></div>
+        <p class="muted small">Based on current value. Buy/sell amounts are what it would take to match your targets exactly; contributions (new money) are the cheapest way to rebalance.</p></div>
+      ${FT.LivePrices ? FT.LivePrices.panel(st) : ''}
+      <div class="panel"><h3>SIP Calculator</h3>
+        <div class="form-inline">
+          <label class="field"><span>Monthly SIP (₹)</span><input type="number" id="sip-sip" min="0" step="500" value="${calc.sip}"></label>
+          <label class="field"><span>Expected return (% / year)</span><input type="number" id="sip-ret" min="0" max="50" step="0.5" value="${calc.ret}"></label>
+          <label class="field"><span>Years</span><input type="number" id="sip-years" min="1" max="50" step="1" value="${calc.years}"></label>
+          <label class="field"><span>Yearly SIP step-up (%)</span><input type="number" id="sip-step" min="0" max="50" step="1" value="${calc.step}"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="sip-existing" ${calc.existing ? 'checked' : ''}> Include my current mutual fund value (${fmt(totalByType(st, 'mutual-fund'))})</label>
+        <div class="cards small-cards" style="margin-top:.8rem">
+          <div class="card"><div class="label">You invest</div><div class="value">${fmt(last.invested)}</div></div>
+          <div class="card"><div class="label">Projected value</div><div class="value pos">${fmt(last.value)}</div></div>
+          <div class="card"><div class="label">Estimated gain</div><div class="value pos">${fmt(last.value - last.invested)}</div></div>
+        </div>
+        <div class="chart-box"><canvas id="c-sip" data-height="260"></canvas></div>
+        <h4>How much SIP do I need?</h4>
+        <div class="form-inline"><label class="field"><span>Target amount (₹)</span><input type="number" id="sip-target" min="1" step="10000" value="${calc.target}"></label></div>
+        <p>${need === null ? '<span class="neg">Not reachable at these settings.</span>'
+          : need === 0 ? '<span class="pos">Your current investments alone reach this target — no SIP needed.</span>'
+          : `To reach <strong>${fmt(calc.target)}</strong> in ${calc.years} years at ${calc.ret}% you need about <strong>${fmt(need)}</strong> per month${calc.step ? ' (rising ' + calc.step + '% a year)' : ''}.`}</p>
+        <p class="muted small">A projection, not a promise: returns vary and are not guaranteed. SIP is assumed invested at the start of each month.</p></div>`;
+
+    FT.Charts.multiLine(root.querySelector('#c-sip'), proj.map((p) => (p.year === 0 ? 'Now' : 'Yr ' + p.year)), [
+      { name: 'Amount invested', values: proj.map((p) => p.invested), color: '#64748b' },
+      { name: 'Projected value', values: proj.map((p) => p.value), color: '#22c55e' }]);
+
+    root.onclick = (e) => {
+      const b = e.target.closest('[data-action]');
+      if (!b || b.disabled) return;
+      if (b.dataset.action.startsWith('lp-')) return FT.LivePrices.handle(b.dataset.action);
+      if (b.dataset.action === 'import-prices') return FT.Importer.startPrices();
+      if (b.dataset.action === 'targets') {
+        return FT.ui.openForm({
+          title: 'Target allocation (% of portfolio)',
+          fields: TYPES.map((t) => ({ name: 't_' + t.value, label: t.label, type: 'number', min: 0, max: 100, step: 'any', value: (st.targetAlloc || {})[t.value] || 0 })),
+          onSubmit(v) {
+            const sum = TYPES.reduce((acc, t) => acc + v['t_' + t.value], 0);
+            if (sum !== 0 && Math.abs(sum - 100) > 0.01) throw new Error(`Targets add up to ${sum}% — they must total 100% (or all 0 to clear).`);
+            S.commit((s) => { s.targetAlloc = Object.fromEntries(TYPES.map((t) => [t.value, v['t_' + t.value]]).filter(([, x]) => x > 0)); });
+          }
+        });
+      }
+      if (b.dataset.action === 'clear') {
+        if (confirm(`Delete all ${st.investments.length} investments (stocks, mutual funds, FD, PPF, EPF, NPS, gold)? Net worth will drop accordingly. Consider a backup first.`)) {
+          S.commit((s) => { s.investments = []; s.recurring = s.recurring.filter((r) => r.type !== 'sip'); });
+          FT.ui.toast('Investments cleared');
+        }
+        return;
+      }
+      const item =st.investments.find((i) => i.id === b.dataset.id);
+      switch (b.dataset.action) {
+        case 'add-stock':
+          return FT.ui.openForm({
+            title: 'Add Stock', fields: stockFields(),
+            onSubmit(v) {
+              S.commit((s) => { s.investments.push(Object.assign({ id: S.uid('i'), type: 'stock' }, v, { symbol: v.symbol.trim().toUpperCase() })); });
+            }
+          });
+        case 'edit-stock':
+          return FT.ui.openForm({
+            title: 'Edit Stock', fields: stockFields(item),
+            onSubmit(v) {
+              S.commit(() => {
+                if (v.currentPrice !== item.currentPrice) delete item.priceDate; // manual change: drop the import date
+                Object.assign(item, v, { symbol: v.symbol.trim().toUpperCase() });
+              });
+            }
+          });
+        case 'add':
+          return FT.ui.openForm({
+            title: 'Add Investment', fields: holdingFields(),
+            onSubmit(v) { S.commit((s) => { s.investments.push(Object.assign({ id: S.uid('i') }, v)); }); }
+          });
+        case 'edit': {
+          const rs = FT.Recurring ? FT.Recurring.sipRules(st, item.id) : [];
+          return FT.ui.openForm({
+            title: 'Edit Investment', fields: holdingFields(item, rs.length > 0),
+            onSubmit(v) {
+              const live = rs.filter((x) => x.live);
+              const changed = rs.length > 0 && Math.abs(v.sip - (item.sip || 0)) > 0.005;
+              if (changed && !live.length) throw new Error('This fund\'s SIP rules are paused or finished — resume one on the Recurring tab, or add a new rule.');
+              if (changed && live.length > 1) throw new Error('This fund has several recurring SIP rules — change their amounts on the Recurring tab.');
+              S.commit((s) => {
+                const it = s.investments.find((x) => x.id === item.id);
+                if (changed) {                                               // the single live rule takes the new monthly amount
+                  const rule = s.recurring.find((r) => r.id === live[0].rule.id);
+                  const f = rule.freq || 'monthly';
+                  rule.amount = Math.round((f === 'weekly' ? (v.sip * 12) / 52 : f === 'yearly' ? v.sip * 12 : v.sip) * 100) / 100;
+                }
+                if (v.value !== it.value) delete it.navDate;
+                Object.assign(it, v);
+              });
+            }
+          });
+        }
+        case 'auto-sip': {
+          if (!st.accounts.length) return FT.ui.toast('Add a bank account first — the SIP is debited from it.', 'error');
+          const today = new Date().toLocaleDateString('en-CA');
+          return FT.ui.openForm({
+            title: `Automate SIP — ${item.name}`, submitLabel: 'Create rule',
+            fields: [
+              { name: 'amount', label: 'Monthly amount (₹)', type: 'number', required: true, min: 0.01, step: 'any', value: item.sip || '' },
+              { name: 'accountId', label: 'Debit from', type: 'select', options: FT.Accounts.options(st, { none: false, cards: false }), value: st.accounts[0].id },
+              { name: 'day', label: 'Day of month', type: 'number', required: true, min: 1, max: 31, step: 1, value: Number(today.slice(8)) <= 28 ? Number(today.slice(8)) : 1,
+                hint: 'Short months use their last day. The first posting is on or after the start date.' },
+              { name: 'startDate', label: 'Starts on', type: 'date', required: true, value: today }
+            ],
+            onSubmit(v) {
+              if (!(v.amount > 0)) throw new Error('Amount must be greater than zero.');
+              S.commit((s) => {
+                s.recurring.push({ id: S.uid('rec'), type: 'sip', name: `${item.name} SIP`, category: 'SIP', amount: v.amount, accountId: v.accountId, refId: item.id, toId: '',
+                  day: Math.round(v.day), startDate: v.startDate, freq: 'monthly', endDate: '', maxCount: 0, active: true, lastMonth: '', lastDate: '', count: 0 });
+              });
+              if (FT.Recurring) FT.Recurring.run();
+              FT.ui.toast('Recurring SIP created');
+            }
+          });
+        }
+        case 'delete': {
+          const nRules = FT.Recurring ? FT.Recurring.sipRules(st, b.dataset.id).length : 0;
+          if (confirm(`Delete this holding?${nRules ? ` Its ${nRules} recurring SIP rule${nRules === 1 ? '' : 's'} will be removed too.` : ''}`)) {
+            S.commit((s) => {
+              s.investments = s.investments.filter((i) => i.id !== b.dataset.id);
+              s.recurring = s.recurring.filter((r) => !(r.type === 'sip' && r.refId === b.dataset.id));
+            });
+          }
+          return;
+        }
+      }
+    };
+    root.onchange = (e) => {
+      const id = e.target.id;
+      const n = Number(e.target.value);
+      if (id === 'sip-existing') calc.existing = e.target.checked;
+      else if (id === 'sip-sip') calc.sip = Math.max(0, n) || 0;
+      else if (id === 'sip-ret') calc.ret = Math.min(50, Math.max(0, n)) || 0;
+      else if (id === 'sip-years') calc.years = Math.min(50, Math.max(1, Math.round(n))) || 1;
+      else if (id === 'sip-step') calc.step = Math.min(50, Math.max(0, n)) || 0;
+      else if (id === 'sip-target') calc.target = Math.max(1, n) || 1;
+      else return;
+      FT.App.render();
+    };
+  }
+
+  FT.Investments = {
+    cagr, xirr, portfolioXirr, sipProjection, sipRequired, TYPES, typeLabel, invested, value, stockMetrics, totalByType, monthlySip, portfolio, render };
+})();

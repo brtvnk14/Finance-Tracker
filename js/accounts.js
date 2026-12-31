@@ -1,14 +1,305 @@
-(function(){'use strict';const FT=window.FT=window.FT||{};
-function findTarget(state,id){let obj=(state.accounts||[]).find(function(x){return x.id===id;});if(obj)return{kind:'account',obj:obj,name:obj.name};obj=(state.cards||[]).find(function(x){return x.id===id;});return obj?{kind:'card',obj:obj,name:obj.name}:null;}
-function adjust(state,id,delta){const target=findTarget(state,id);if(!target)throw Error('Choose a valid account or card.');delta=Number(delta);if(!Number.isFinite(delta))throw Error('Enter a valid amount.');if(target.kind==='account'){if(target.obj.balance+delta<0)throw Error('This transaction would overdraw the account.');target.obj.balance+=delta;}else{target.obj.outstanding=Math.max(0,target.obj.outstanding-delta);}return target;}
-function options(state,opts){opts=opts||{};let list=(state.accounts||[]).map(function(x){return{value:x.id,label:x.name+' · '+(x.bank||'Bank')};});if(opts.cards)list=list.concat((state.cards||[]).map(function(x){return{value:x.id,label:x.name+' · Card'};}));if(opts.none)list.unshift({value:'',label:opts.none===true?'None':opts.none});return list;}
-function total(state){return(state.accounts||[]).reduce(function(s,a){return s+(+a.balance||0);},0);}
-function targetName(state,id){const t=findTarget(state,id);return t?t.name:'';}
-function render(root){const state=FT.Storage.state,ac=state.accounts||[],sum=total(state),sur=FT.Budget.summary(state),largest=ac.reduce(function(a,b){return !a||b.balance>a.balance?b:a;},null);root.innerHTML='<section class="panel"><h1>Bank Accounts</h1><div class="card-grid"><article class="card">Total balance <strong>'+FT.ui.fmt(sum)+'</strong></article><article class="card">Accounts <strong>'+ac.length+'</strong></article><article class="card">Largest account <strong>'+FT.ui.esc(largest?largest.name:'—')+'</strong></article><article class="card">Monthly surplus <strong>'+FT.ui.fmt(sur.remaining)+'</strong></article></div><div class="button-row"><button class="button primary" id="account-add">Add account</button><button class="button secondary" id="account-transfer">Transfer</button></div><div class="table-scroll"><table><thead><tr><th>Name</th><th>Bank</th><th>Last 4</th><th>Type</th><th>Balance</th><th>Share</th><th>Actions</th></tr></thead><tbody>'+ac.map(function(a){return'<tr><td>'+FT.ui.esc(a.name)+'</td><td>'+FT.ui.esc(a.bank)+'</td><td>••'+FT.ui.esc(a.last4)+'</td><td>'+FT.ui.esc(a.type)+'</td><td>'+FT.ui.fmt(a.balance)+'</td><td>'+FT.ui.pct(sum?a.balance/sum*100:0,1)+'</td><td><div class="actions-stack"><button class="button secondary" data-reconcile="'+FT.ui.esc(a.id)+'">Reconcile</button><button class="button secondary" data-adjust="'+FT.ui.esc(a.id)+'">Deposit / Withdraw</button><button class="button secondary" data-edit-account="'+FT.ui.esc(a.id)+'">Edit</button><button class="button secondary" data-delete-account="'+FT.ui.esc(a.id)+'">Delete</button></div>'+(a.reconciledOn?'<small>✓ reconciled '+FT.ui.esc(a.reconciledOn)+'</small>':'')+'</td></tr>';}).join('')+'</tbody></table></div><canvas id="account-chart" data-height="260"></canvas></section>';
-function form(a){a=a||{};FT.ui.openForm({title:a.id?'Edit account':'Add bank account',fields:[{name:'name',label:'Account name',type:'text',required:true},{name:'bank',label:'Bank',type:'text'},{name:'last4',label:'Last four digits only',type:'text',hint:'Do not enter a full account number.'},{name:'type',label:'Type',type:'select',options:['savings','salary','current','other'].map(function(x){return{value:x,label:x};})},{name:'balance',label:'Current balance',type:'number',required:true}],onSubmit:function(v){if(v.last4&&!/^\d{0,4}$/.test(v.last4))throw Error('Enter at most four digits.');FT.Storage.commit(function(d){const i=d.accounts.findIndex(function(x){return x.id===a.id;});const item={id:a.id||FT.Storage.uid('account'),name:v.name,bank:v.bank,last4:v.last4,type:v.type,balance:+v.balance,reconciledOn:a.reconciledOn||''};if(i<0)d.accounts.push(item);else d.accounts[i]=item;});}});}
-root.querySelector('#account-add').onclick=function(){form();};root.querySelectorAll('[data-edit-account]').forEach(function(b){b.onclick=function(){form(ac.find(function(x){return x.id===b.dataset.editAccount;}));};});root.querySelectorAll('[data-delete-account]').forEach(function(b){b.onclick=function(){if(confirm('Delete this account?'))FT.Storage.commit(function(d){d.accounts=d.accounts.filter(function(x){return x.id!==b.dataset.deleteAccount;});});};});
-root.querySelectorAll('[data-adjust]').forEach(function(b){b.onclick=function(){FT.ui.openForm({title:'Deposit or withdraw',fields:[{name:'amount',label:'Amount (use a negative number to withdraw)',type:'number',step:.01,required:true},{name:'note',label:'Note',type:'text'}],onSubmit:function(v){if(!+v.amount)throw Error('Amount cannot be zero.');FT.Storage.commit(function(d){adjust(d,b.dataset.adjust,+v.amount);if(+v.amount>0)d.expenses.push({id:FT.Storage.uid('tx'),date:new Date().toISOString().slice(0,10),type:'income',amount:+v.amount,accountId:b.dataset.adjust,category:'Deposit',note:v.note});else d.expenses.push({id:FT.Storage.uid('tx'),date:new Date().toISOString().slice(0,10),type:'expense',amount:-v.amount,accountId:b.dataset.adjust,category:'Withdrawal',note:v.note});});}});};});
-root.querySelectorAll('[data-reconcile]').forEach(function(b){b.onclick=function(){if(FT.Statements&&typeof FT.Statements.openReconcile==='function')FT.Statements.openReconcile(b.dataset.reconcile);};});
-root.querySelector('#account-transfer').onclick=function(){if(ac.length<2){FT.ui.toast('Add at least two accounts to transfer funds.','error');return;}FT.ui.openForm({title:'Transfer between accounts',fields:[{name:'from',label:'From',type:'select',options:options(state)},{name:'to',label:'To',type:'select',options:options(state)},{name:'amount',label:'Amount',type:'number',min:.01,required:true}],onSubmit:function(v){if(v.from===v.to)throw Error('Choose two different accounts.');FT.Storage.commit(function(d){adjust(d,v.from,-v.amount);adjust(d,v.to,v.amount);d.expenses.push({id:FT.Storage.uid('tx'),date:new Date().toISOString().slice(0,10),type:'transfer',amount:+v.amount,accountId:v.from,toId:v.to,category:'Transfer',note:'Account transfer'});});}});};
-if(ac.length)FT.Charts.pie(root.querySelector('#account-chart'),ac.map(function(a){return a.name;}),ac.map(function(a){return a.balance;}));}
-FT.Accounts={findTarget:findTarget,adjust:adjust,targetName:targetName,options:options,total:total,render:render};FT.App.register({id:'bank-accounts',label:'Bank Accounts',render:render});}());
+/*
+ * accounts.js — multiple bank accounts: balances, deposits/withdrawals and
+ * transfers between accounts. The total feeds Net Worth ("Bank Accounts").
+ */
+(function () {
+  'use strict';
+  const FT = (window.FT = window.FT || {});
+
+  const TYPES = [
+    { value: 'savings', label: 'Savings' }, { value: 'salary', label: 'Salary' },
+    { value: 'current', label: 'Current' }, { value: 'other', label: 'Other' }
+  ];
+  const typeLabel = (t) => (TYPES.find((x) => x.value === t) || TYPES[0]).label;
+  const total = (state) => state.accounts.reduce((s, a) => s + a.balance, 0);
+
+  function fields(a = {}) {
+    return [
+      {
+        name: 'name',
+        label: 'Account Nickname',
+        type: 'text',
+        required: true,
+        value: a.name || ''
+      },
+      { name: 'bank', label: 'Bank', type: 'text', value: a.bank || '' }, {
+        name: 'type',
+        label: 'Account Type',
+        type: 'select',
+        options: TYPES,
+        value: a.type || 'savings'
+      },
+      {
+        name: 'last4',
+        label: 'Last 4 digits (optional)',
+        type: 'text',
+        value: a.last4 || '',
+        hint: 'Never enter the full account number.'
+      },
+      {
+        name: 'balance',
+        label: 'Current Balance (₹)',
+        type: 'number',
+        required: true,
+        step: 'any',
+        value: a.balance
+      }
+    ];
+  }
+
+  function checkAccount(v) {
+    if (!v.name.trim()) throw new Error('Account name is required.');
+    if (v.last4 && !/^\d{1,4}$/.test(v.last4))
+      throw new Error('Last 4 digits must be numbers only.');
+    return Object.assign(v, { name: v.name.trim() });
+  }
+
+  function render(root) {
+    const { fmt, pct, esc } = FT.ui;
+    const S = FT.Storage;
+    const st = S.state;
+    const sum = total(st);
+    const biggest = st.accounts.reduce(
+      (m, a) => (a.balance > (m ? m.balance : -Infinity) ? a : m), null);
+
+    const rows =
+      st.accounts
+        .map(
+          (a) => `<tr>
+      <td><strong>${esc(a.name)}</strong><div class="muted small">${
+        esc(a.bank)}${a.last4 ? ' · ••••' + esc(a.last4) : ''}${
+          a.reconciledOn ? ' · ✓ reconciled ' + esc(a.reconciledOn) :
+              ''}</div></td>
+      <td>${esc(typeLabel(a.type))}</td>
+      <td class="num ${a.balance < 0 ? 'neg' : ''}">${fmt(a.balance)}</td>
+      <td class="num">${sum > 0 ? pct((a.balance / sum) * 100) : '—'}</td>
+      <td class="actions"><div class="actions-stack">
+        <button class="btn sm" data-action="reconcile" data-id="${
+          a.id}" title="Match the tracked balance to what your bank shows">Reconcile</button>
+        <button class="btn sm" data-action="adjust" data-id="${
+          a.id}">Deposit / Withdraw</button>
+        <button class="btn sm" data-action="edit" data-id="${
+          a.id}">Edit</button>
+        <button class="btn sm danger" data-action="delete" data-id="${
+          a.id}">Delete</button></div></td></tr>`)
+        .join('');
+
+    root.innerHTML = `
+      <div class="view-head"><h2>Bank Accounts</h2>
+        <div class="btn-row">
+          <button class="btn" data-action="transfer" ${
+            st.accounts.length < 2 ? 'disabled' : ''}>⇄ Transfer</button>
+          <button class="btn primary" data-action="add">+ Add Account</button></div></div>
+      <div class="cards small-cards">
+        <div class="card"><div class="label">Total Balance</div><div class="value">${
+          fmt(sum)}</div></div>
+        <div class="card"><div class="label">Accounts</div><div class="value">${
+          st.accounts.length}</div></div>
+        <div class="card"><div class="label">Largest Account</div><div class="value">${
+          biggest ? fmt(biggest.balance) : '—'}</div>
+          <div class="muted small">${biggest ? esc(biggest.name) : ''}</div></div>
+        <div class="card"><div class="label">Monthly Surplus</div><div class="value">${
+          fmt(FT.Budget.summary(st).surplus)}</div></div>
+      </div>
+      <div class="grid-2">
+        <div class="panel"><h3>Accounts</h3><div class="table-wrap"><table>
+          <thead><tr><th>Account</th><th>Type</th><th class="num">Balance</th><th class="num">Share</th><th></th></tr></thead>
+          <tbody>${
+            rows ||
+      '<tr><td colspan="5" class="empty">No accounts yet — add your first one.</td></tr>'}
+          ${
+            st.accounts.length ?
+        `<tr class="row-total"><td colspan="2">Total</td><td class="num">${
+          fmt(sum)}</td><td class="num">100%</td><td></td></tr>` :
+        ''}</tbody></table></div></div>
+        <div class="panel"><h3>Balance by Account</h3><div class="chart-box"><canvas id="c-accounts" data-height="260"></canvas></div></div>
+      </div>
+      <p class="muted small">Balances are entered manually (nothing is connected to your bank). The total counts as "Bank Accounts" in your net worth.</p>`;
+
+    FT.Charts.pie(
+      root.querySelector('#c-accounts'),
+      st.accounts.filter((a) => a.balance > 0)
+        .map((a) => ({ label: a.name, value: a.balance })));
+
+    root.onclick = (e) => {
+      const b = e.target.closest('[data-action]');
+      if (!b || b.disabled) return;
+      const acc = st.accounts.find((a) => a.id === b.dataset.id);
+      switch (b.dataset.action) {
+        case 'add':
+          return FT.ui.openForm({
+            title: 'Add Bank Account',
+            fields: fields({ balance: 0 }),
+            onSubmit(v) {
+              checkAccount(v);
+              S.commit((s) => {
+                s.accounts.push(Object.assign({ id: S.uid('acc') }, v));
+              });
+              FT.ui.toast('Account added');
+            }
+          });
+        case 'edit':
+          return FT.ui.openForm({
+            title: 'Edit Account',
+            fields: fields(acc),
+            onSubmit(v) {
+              checkAccount(v);
+              S.commit(() => {
+                Object.assign(acc, v);
+              });
+            }
+          });
+        case 'reconcile':
+          return FT.Statements.openReconcile(acc.id);
+        case 'adjust':
+          return FT.ui.openForm({
+            title: `Deposit / Withdraw — ${acc.name}`,
+            fields: [{
+              name: 'amt',
+              label: 'Amount (₹) — positive = deposit, negative = withdrawal',
+              type: 'number',
+              required: true,
+              step: 'any'
+            }],
+            onSubmit(v) {
+              if (v.amt === 0) throw new Error('Enter a non-zero amount.');
+              if (acc.balance + v.amt < 0)
+                throw new Error(
+                  `Insufficient balance (${fmt(acc.balance)} available).`);
+              S.commit(() => {
+                acc.balance += v.amt;
+              });
+            }
+          });
+        case 'transfer': {
+          const opts = st.accounts.map(
+            (a) => ({ value: a.id, label: `${a.name} (${fmt(a.balance)})` }));
+          return FT.ui.openForm({
+            title: 'Transfer Between Accounts',
+            fields: [
+              {
+                name: 'from',
+                label: 'From',
+                type: 'select',
+                options: opts,
+                value: opts[0].value
+              },
+              {
+                name: 'to',
+                label: 'To',
+                type: 'select',
+                options: opts,
+                value: opts[1].value
+              },
+              {
+                name: 'amount',
+                label: 'Amount (₹)',
+                type: 'number',
+                required: true,
+                min: 0.01,
+                step: 'any'
+              }
+            ],
+            onSubmit(v) {
+              if (v.from === v.to)
+                throw new Error('Choose two different accounts.');
+              if (v.amount <= 0)
+                throw new Error('Amount must be greater than zero.');
+              const from = st.accounts.find((a) => a.id === v.from),
+                to = st.accounts.find((a) => a.id === v.to);
+              if (from.balance < v.amount)
+                throw new Error(`Insufficient balance in ${from.name}.`);
+              S.commit((s) => {
+                from.balance -= v.amount;
+                to.balance += v.amount;
+                // Logged in Income & Expenses as a transfer (not counted as
+                // income or spending)
+                s.expenses.push({
+                  id: S.uid('x'),
+                  type: 'transfer',
+                  date: new Date().toLocaleDateString('en-CA'),
+                  category: 'Transfer',
+                  amount: v.amount,
+                  accountId: from.id,
+                  toId: to.id,
+                  note: `${from.name} → ${to.name}`,
+                  source: '',
+                  refId: '',
+                  paymentId: '',
+                  recurId: ''
+                });
+              });
+              FT.ui.toast('Transfer complete');
+            }
+          });
+        }
+        case 'delete':
+          if (confirm(`Delete "${acc.name}" (${fmt(acc.balance)})? Net worth will drop by its balance.`))
+            S.commit((s) => {
+              s.accounts = s.accounts.filter((a) => a.id !== acc.id);
+            });
+      }
+    };
+    root.onchange = null;
+  }
+
+  /* ------------------------------ Shared helpers (accounts + credit cards)
+   * ------------------------------ */
+
+  /** Find a bank account or credit card by id → { kind, obj, name } or null. */
+  function findTarget(state, id) {
+    if (!id) return null;
+    const a = state.accounts.find((x) => x.id === id);
+    if (a) return { kind: 'account', obj: a, name: a.name };
+    const c = (state.cards || []).find((x) => x.id === id);
+    if (c) return { kind: 'card', obj: c, name: '💳 ' + c.name };
+    return null;
+  }
+
+  /**
+   * Apply a money movement to an account or card. delta > 0 adds money to a
+   * bank account (or pays a card down); delta < 0 spends from it (or charges the
+   * card).
+   */
+  function adjust(state, id, delta) {
+    const t = findTarget(state, id);
+    if (!t) return;
+    if (t.kind === 'account')
+      t.obj.balance += delta;
+    else
+      t.obj.outstanding -= delta;
+  }
+
+  function targetName(state, id, fallback = '—') {
+    const t = findTarget(state, id);
+    return t ? t.name : (id ? '(deleted)' : fallback);
+  }
+
+  /**
+   * <select> options: optional "not tracked", bank accounts, and (optionally)
+   * credit cards.
+   */
+  function options(state, { none = true, cards = true } = {}) {
+    const fmt = FT.ui.fmt;
+    const out =
+      none ? [{ value: '', label: '— Not tracked (cash / other) —' }] : [];
+    state.accounts.forEach(
+      (a) => out.push({ value: a.id, label: `${a.name} (${fmt(a.balance)})` }));
+    if (cards)
+      (state.cards || []).forEach((c) => out.push({
+        value: c.id,
+        label: `💳 ${c.name} (owed ${fmt(c.outstanding)})`
+      }));
+    return out;
+  }
+
+  FT.Accounts = {
+    TYPES,
+    total,
+    findTarget,
+    adjust,
+    targetName,
+    options,
+    render
+  };
+})();

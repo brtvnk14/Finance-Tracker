@@ -1,207 +1,541 @@
-(function () {
-  'use strict';
-  const FT = window.FT = window.FT || {};
-  const RULES = {
-    cess: 0.04,
-    new: { standardDeduction: 75000, rebateLimit: 1200000, marginalRelief: true, slabs: [{ upto: 400000, rate: 0 }, { upto: 800000, rate: .05 }, { upto: 1200000, rate: .10 }, { upto: 1600000, rate: .15 }, { upto: 2000000, rate: .20 }, { upto: 2400000, rate: .25 }, { upto: Infinity, rate: .30 }] },
-    old: { standardDeduction: 50000, rebateLimit: 500000, marginalRelief: false, slabs: [{ upto: 250000, rate: 0 }, { upto: 500000, rate: .05 }, { upto: 1000000, rate: .20 }, { upto: Infinity, rate: .30 }] },
-    limits: { section80C: 150000, section80CCD1B: 50000, section80DSelf: 25000, section80DParents: 25000, section80DSenior: 50000, section24b: 200000 }
-  };
-  function slabTax(regime, taxable) {
-    const key = String(regime || '').toLowerCase().indexOf('old') >= 0 ? 'old' : 'new', income = Math.max(0, Number(taxable) || 0), slabs = RULES[key].slabs;
-    let prior = 0, total = 0;
-    for (let i = 0; i < slabs.length && income > prior; i++) {
-      const slab = slabs[i], amount = Math.min(income, slab.upto) - prior;
-      if (amount > 0) total += amount * slab.rate;
-      prior = slab.upto;
-    }
-    return total;
+/*
+ * tax.js — tax planning for Indian salaried individuals: deductions you have
+ * used (80C, 80D, NPS, home-loan interest) with the room left, and an
+ * old-vs-new regime comparison.
+ *
+ * Rates are the resident-individual slabs for FY 2026-27 (unchanged from FY
+ * 2025-26). They are plain data in RULES so they are easy to update. Not
+ * modelled: surcharge (income above ₹50 lakh), senior-citizen slabs,
+ * capital-gains/special-rate income, perquisites and set-off of losses.
+ * Illustrative only — confirm with a tax professional.
+ */
+(function() {
+'use strict';
+const FT = (window.FT = window.FT || {});
+
+const RULES = {
+  cess: 0.04,
+  new: {
+    label: 'New regime',
+    standardDeduction: 75000,
+    // [upper limit of the band, rate]
+    slabs: [
+      [400000, 0], [800000, 0.05], [1200000, 0.10], [1600000, 0.15],
+      [2000000, 0.20], [2400000, 0.25], [Infinity, 0.30]
+    ],
+    rebateLimit: 1200000  // no tax up to this taxable income, with marginal
+                          // relief just above it
+  },
+  old: {
+    label: 'Old regime',
+    standardDeduction: 50000,
+    slabs: [[250000, 0], [500000, 0.05], [1000000, 0.20], [Infinity, 0.30]],
+    rebateLimit: 500000
+  },
+  limits: {
+    c80: 150000,
+    nps1b: 50000,
+    d80Self: 25000,
+    d80SelfSenior: 50000,
+    d80Parents: 25000,
+    d80ParentsSenior: 50000,
+    homeInterest: 200000
   }
-  function taxFor(regime, taxable) {
-    const key = String(regime || '').toLowerCase().indexOf('old') >= 0 ? 'old' : 'new', income = Math.max(0, Number(taxable) || 0);
-    if (income <= RULES[key].rebateLimit) return 0;
-    let beforeCess = slabTax(key, income);
-    if (key === 'new' && RULES.new.marginalRelief) beforeCess = Math.min(beforeCess, income - RULES.new.rebateLimit);
-    const taxWithCess = beforeCess * (1 + RULES.cess);
-    return key === 'new' && RULES.new.marginalRelief ? Math.min(taxWithCess, income - RULES.new.rebateLimit) : taxWithCess;
+};
+
+/** Slab tax before rebate and cess. */
+function slabTax(taxable, slabs) {
+  let tax = 0, lower = 0;
+  for (const [upper, rate] of slabs) {
+    if (taxable > lower) tax += (Math.min(taxable, upper) - lower) * rate;
+    lower = upper;
+    if (taxable <= upper) break;
   }
-  function fyStartOf(date) {
-    let year, month;
-    if (date instanceof Date) { year = date.getFullYear(); month = date.getMonth() + 1; }
-    else { const match = /^(\d{4})-(\d{2})/.exec(String(date || '')); if (!match) return NaN; year = Number(match[1]); month = Number(match[2]); }
-    return month >= 4 ? year : year - 1;
+  return tax;
+}
+
+/**
+ * Tax payable (incl. cess) for a regime on a taxable income, after the 87A
+ * rebate and marginal relief.
+ */
+function taxFor(regime, taxable) {
+  const r = RULES[regime];
+  let tax = slabTax(taxable, r.slabs);
+  if (taxable <= r.rebateLimit)
+    tax = 0;
+  else if (regime === 'new')
+    tax = Math.min(tax, taxable - r.rebateLimit);  // marginal relief
+  return tax * (1 + RULES.cess);
+}
+
+/**
+ * Financial year (April–March) containing a date → start year, e.g. 2026 for
+ * FY 2026-27.
+ */
+const fyStartOf = (d = new Date()) =>
+    (d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1);
+const fyLabel = (y) => `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
+
+/**
+ * Smallest total old-regime deduction at which the old regime is no worse than
+ * the new regime (null = never).
+ */
+function breakEvenDeductions(gross, newTax) {
+  if (taxFor('old', Math.max(0, gross)) <= newTax) return 0;
+  let lo = 0, hi = gross;
+  if (taxFor('old', 0) > newTax) return null;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (taxFor('old', Math.max(0, gross - mid)) <= newTax)
+      hi = mid;
+    else
+      lo = mid;
   }
-  function fyLabel(year) { year = Number(year); return Number.isFinite(year) ? String(year) + '-' + String((year + 1) % 100).padStart(2, '0') : ''; }
-  function breakEvenDeductions(gross, newTax) {
-    gross = Math.max(0, Number(gross) || 0); newTax = Math.max(0, Number(newTax) || 0);
-    if (!gross) return 0;
-    if (taxFor('old', gross) <= newTax) return 0;
-    let low = 0, high = gross;
-    for (let i = 0; i < 100; i++) {
-      const mid = (low + high) / 2;
-      if (taxFor('old', gross - mid) <= newTax) high = mid; else low = mid;
-    }
-    return high;
-  }
-  function monthInFy(date, year) { return !!date && date >= String(year) + '-04-01' && date <= String(Number(year) + 1) + '-03-31'; }
-  function annualPremium(policy) {
-    const counts = { once: 0, monthly: 12, quarterly: 4, halfyearly: 2, yearly: 1 };
-    return (Number(policy.premium) || 0) * (Object.prototype.hasOwnProperty.call(counts, policy.freq) ? counts[policy.freq] : 0);
-  }
-  function isHomeLoan(loan) { return loan && (String(loan.type || '').toLowerCase() === 'home' || /home|housing|mortgage/i.test(String(loan.name || ''))); }
-  function split(loan, entry) {
-    const amount = Math.max(0, Number(entry && entry.amount) || 0), rate = Math.max(0, Number(loan && loan.rate) || 0), start = String(loan && loan.startDate || '').slice(0, 7), when = String(entry && entry.date || '').slice(0, 7);
-    const startMatch = /^(\d{4})-(\d{2})$/.exec(start), whenMatch = /^(\d{4})-(\d{2})$/.exec(when);
-    let balance = Number(loan && loan.balance) || 0;
-    if (Number(loan && loan.original) > 0 && Number(loan.emi) > 0 && startMatch && whenMatch) {
-      balance = Number(loan.original);
-      const months = Math.max(0, (Number(whenMatch[1]) - Number(startMatch[1])) * 12 + Number(whenMatch[2]) - Number(startMatch[2]));
-      for (let i = 0; i < months && balance > 0; i++) {
-        const interest = balance * rate / 1200;
-        balance = Math.max(0, balance - Math.max(0, Number(loan.emi) - interest));
-      }
-    }
-    const interest = Math.min(amount, Math.max(0, balance * rate / 1200));
-    return { interest: interest, principal: Math.max(0, amount - interest), balance: balance, amount: amount };
-  }
-  function classifyExpense(entry) {
-    const text = (String(entry.category || '') + ' ' + String(entry.note || '') + ' ' + String(entry.description || '')).toLowerCase();
-    if (/\bnps\b/.test(text)) return 'nps';
-    if (/\b(ppf|epf|vpf|elss|tax\s*saver|sukanya)\b/.test(text)) return 'ppf';
-    if (/\b(lic|life insurance|term plan|jeevan|endowment|ulip)\b/.test(text)) return 'life';
-    if (/\b(health|mediclaim|star health)\b/.test(text) && /\b(insurance|premium|policy|mediclaim)\b/.test(text)) return /\b(parents|mother|father|mom|papa|dad)\b/.test(text) ? 'healthParents' : 'healthSelf';
+  return hi;
+}
+
+/**
+ * Everything for one financial year, from recorded transactions, insurance
+ * policies and the user's inputs.
+ */
+function compute(state, fyStart = fyStartOf()) {
+  const inp = state.tax || {};
+  const from = `${fyStart}-04-01`, to = `${fyStart + 1}-03-31`;
+  const inFy = (d) => d >= from && d <= to;
+  const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+  const typeOf = (id) =>
+      (state.investments.find((i) => i.id === id) || {}).type;
+
+  const exp = state.expenses.filter(
+      (x) => inFy(x.date) && x.type !== 'income' && x.type !== 'transfer');
+  const sips = exp.filter((x) => x.source === 'sip');
+  const policies = (state.insurance || []).filter((p) => p.active);
+  const annual = (p) => (FT.Insurance ? FT.Insurance.annualPremium(p) : 0);
+  const pol80C = sum(policies.filter((p) => p.taxSection === '80C'), annual);
+  const pol80DSelf = sum(
+      policies.filter((p) => p.taxSection === '80D' && p.forWhom !== 'parents'),
+      annual);
+  const pol80DParents = sum(
+      policies.filter((p) => p.taxSection === '80D' && p.forWhom === 'parents'),
+      annual);
+
+  // Entries that came from a statement or SMS import (or were typed by hand) carry no link to a loan or
+  // holding, so they are recognised from their category and description. Linked entries (source emi / sip)
+  // are counted through the loan payments and SIP lists above, never twice.
+  const plain = exp.filter((x) => !x.source && !x.paymentId);
+  const text = (x) => `${x.category || ''} ${x.note || ''}`.toLowerCase();
+  const LIFE = /\b(lic|life insurance|term (plan|insurance)|jeevan|endowment|ulip)\b/;
+  const HEALTH = /\b(health|mediclaim|medical insurance|star health|care health|niva)\b/;
+  const HEALTH_WORD = /insur|premium|mediclaim|policy/;
+  const PARENTS = /\b(parents?|mother|father|mom|papa|dad|mummy)\b/;
+  const PPF = /\b(ppf|epf|vpf|elss|tax saver|sukanya)\b/;
+  const NPS = /\bnps\b/;
+  const kind = (x) => {
+    const t = text(x);
+    if (NPS.test(t)) return 'nps';
+    if (PPF.test(t)) return 'ppf';
+    if (LIFE.test(t)) return 'life';
+    if (HEALTH.test(t) && HEALTH_WORD.test(t)) return PARENTS.test(t) ? 'healthParents' : 'healthSelf';
     return '';
-  }
-  function homeEmiMatch(entry, loan) {
-    const text = (String(entry.category || '') + ' ' + String(entry.note || '') + ' ' + String(entry.description || '')).toLowerCase(), loanName = String(loan.name || '').trim().toLowerCase();
-    if (/\b(personal|car|vehicle|education|credit.?card|gold loan)\b/.test(text)) return false;
-    const home = /\b(home|housing|mortgage|hl)\b/.test(text) || (loanName.length >= 4 && text.indexOf(loanName) >= 0);
-    return home && /\b(emi|loan)\b/.test(text);
-  }
-  function compute(state, fyStart) {
-    state = state || {};
-    const tax = state.tax || {}, fyMatch = typeof fyStart === 'string' ? /^(\d{4})/.exec(fyStart) : null, requestedYear = fyStart == null ? NaN : (fyMatch ? Number(fyMatch[1]) : Number(fyStart)), startYear = Number.isFinite(requestedYear) ? requestedYear : fyStartOf(new Date()), start = String(startYear) + '-04-01', end = String(startYear + 1) + '-03-31';
-    const gross = Math.max(0, Number(tax.grossAnnual) > 0 ? Number(tax.grossAnnual) : (Number(state.salary) || 0) * 12);
-    const expenses = (state.expenses || []).filter(function (entry) { return entry.type === 'expense' && monthInFy(entry.date, startYear); });
-    const tagged80cPolicies = (state.insurance || []).filter(function (policy) { return policy.active !== false && policy.taxSection === '80C'; });
-    const tagged80dPolicies = (state.insurance || []).filter(function (policy) { return policy.active !== false && policy.taxSection === '80D'; });
-    const policy80c = tagged80cPolicies.reduce(function (sum, policy) { return sum + annualPremium(policy); }, 0);
-    let policy80dSelf = 0, policy80dParents = 0;
-    tagged80dPolicies.forEach(function (policy) { if (policy.forWhom === 'parents') policy80dParents += annualPremium(policy); else policy80dSelf += annualPremium(policy); });
-    const imported = { ppf: 0, life: 0, nps: 0, healthSelf: 0, healthParents: 0, counts: { ppf: 0, life: 0, nps: 0, healthSelf: 0, healthParents: 0 } };
-    expenses.forEach(function (entry) {
-      if (entry.source || entry.paymentId) return;
-      const kind = classifyExpense(entry);
-      if (!kind) return;
-      if (kind === 'life' && tagged80cPolicies.length) return;
-      if ((kind === 'healthSelf' || kind === 'healthParents') && tagged80dPolicies.length) return;
-      imported[kind] += Number(entry.amount) || 0; imported.counts[kind]++;
-    });
-    const sip = { ppf: 0, nps: 0, counts: { ppf: 0, nps: 0 } };
-    expenses.forEach(function (entry) {
-      if (entry.source !== 'sip' || !entry.refId) return;
-      const holding = (state.investments || []).find(function (item) { return item.id === entry.refId; });
-      if (!holding) return;
-      if (holding.type === 'ppf' || holding.type === 'epf') { sip.ppf += Number(entry.amount) || 0; sip.counts.ppf++; }
-      else if (holding.type === 'nps') { sip.nps += Number(entry.amount) || 0; sip.counts.nps++; }
-    });
-    const homeLoans = (state.loans || []).filter(isHomeLoan);
-    let principalExact = 0, interestExact = 0, exactCount = 0;
-    homeLoans.forEach(function (loan) { (loan.payments || []).filter(function (payment) { return monthInFy(payment.date, startYear); }).forEach(function (payment) { principalExact += Number(payment.principal) || 0; interestExact += Number(payment.interest) || 0; exactCount++; }); });
-    let principalImported = 0, interestImported = 0, importedEmiCount = 0;
-    expenses.forEach(function (entry) {
-      if (entry.source || entry.paymentId) return;
-      const loan = homeLoans.find(function (item) { return homeEmiMatch(entry, item); });
-      if (!loan) return;
-      const duplicate = (loan.payments || []).some(function (payment) { return payment.date === entry.date && Math.abs(Number(payment.amount) - Number(entry.amount)) < .01; });
-      if (duplicate) return;
-      const amount = split(loan, entry); principalImported += amount.principal; interestImported += amount.interest; importedEmiCount++;
-    });
-    const other80c = Math.max(0, Number(tax.other80c == null ? tax.c80 : tax.other80c) || 0);
-    const homePrincipal = principalExact + principalImported;
-    const raw80c = other80c + policy80c + imported.ppf + sip.ppf + imported.life + homePrincipal;
-    const used80c = Math.min(RULES.limits.section80C, raw80c);
-    const rawNps = Math.max(0, Number(tax.extraNps == null ? tax.nps1b : tax.extraNps) || 0) + imported.nps + sip.nps;
-    const usedNps = Math.min(RULES.limits.section80CCD1B, rawNps);
-    const selfSenior = !!tax.selfSenior, parentsSenior = !!tax.parentsSenior;
-    const selfLimit = selfSenior ? RULES.limits.section80DSenior : RULES.limits.section80DSelf;
-    const parentsLimit = parentsSenior ? RULES.limits.section80DSenior : RULES.limits.section80DParents;
-    const raw80dSelf = policy80dSelf + imported.healthSelf, raw80dParents = policy80dParents + imported.healthParents;
-    const used80dSelf = Math.min(selfLimit, raw80dSelf), used80dParents = Math.min(parentsLimit, raw80dParents);
-    const employerNps = Math.max(0, Number(tax.employerNps) || 0), hra = Math.max(0, Number(tax.hra) || 0), otherDeductions = Math.max(0, Number(tax.otherDeductions == null ? tax.other : tax.otherDeductions) || 0);
-    const overrideOn = tax.homeInterestOverrideOn === true || (tax.homeInterestOverrideOn == null && Number(tax.homeInterestOverride == null ? tax.homeInterest : tax.homeInterestOverride) > 0);
-    const estimatedInterest = interestExact + interestImported;
-    const homeInterestUsed = overrideOn ? Math.max(0, Number(tax.homeInterestOverride == null ? tax.homeInterest : tax.homeInterestOverride) || 0) : estimatedInterest;
-    const oldOther = used80c + usedNps + used80dSelf + used80dParents + employerNps + hra + Math.min(RULES.limits.section24b, homeInterestUsed) + otherDeductions;
-    const standardOld = Math.min(gross, RULES.old.standardDeduction), standardNew = Math.min(gross, RULES.new.standardDeduction);
-    const newOther = employerNps;
-    const oldDeductions = Math.min(gross, standardOld + oldOther), newDeductions = Math.min(gross, standardNew + newOther);
-    const taxableOld = Math.max(0, gross - oldDeductions), taxableNew = Math.max(0, gross - newDeductions);
-    const oldTax = taxFor('old', taxableOld), newTax = taxFor('new', taxableNew);
-    const breakEven = breakEvenDeductions(gross, newTax), better = oldTax < newTax ? 'Old regime' : 'New regime';
-    const importedNotes = function (kinds) { return kinds.filter(function (kind) { return imported.counts[kind]; }).map(function (kind) { return imported.counts[kind] + ' recorded / imported entr' + (imported.counts[kind] === 1 ? 'y' : 'ies'); }).join(', '); };
-    const notes80c = [];
-    if (imported.counts.ppf) notes80c.push(imported.counts.ppf + ' imported PPF / EPF / tax-saver expense(s)');
-    if (sip.counts.ppf) notes80c.push(sip.counts.ppf + ' PPF / EPF SIP(s)');
-    if (imported.counts.life) notes80c.push(imported.counts.life + ' imported life-insurance expense(s)');
-    if (homePrincipal > 0) notes80c.push((exactCount + importedEmiCount) + ' recorded / imported home-loan payment(s); imported principal is estimated');
-    if (tagged80cPolicies.length) notes80c.push(tagged80cPolicies.length + ' tagged 80C policy/policies annualised; guessed life-insurance expenses skipped');
-    const notesInterest = overrideOn ? 'User override takes precedence over recorded and estimated interest.' : (importedEmiCount ? importedEmiCount + ' recorded / imported entries; imported home-loan figures are estimated from the reducing-balance schedule.' : exactCount ? exactCount + ' recorded home-loan payment(s); exact payment split used.' : 'No home-loan interest recorded for this FY.');
-    const rows = [
-      { item: 'Standard deduction', section: 'Old regime', used: standardOld, limit: RULES.old.standardDeduction, counted: standardOld, roomLeft: RULES.old.standardDeduction - standardOld, notes: '' },
-      { item: 'Standard deduction', section: 'New regime', used: standardNew, limit: RULES.new.standardDeduction, counted: standardNew, roomLeft: RULES.new.standardDeduction - standardNew, notes: '' },
-      { item: 'Section 80C', section: 'Old regime', used: raw80c, limit: RULES.limits.section80C, counted: used80c, roomLeft: RULES.limits.section80C - used80c, notes: notes80c.join('; ') || 'No 80C entries or inputs recorded.' },
-      { item: 'Section 80CCD(1B)', section: 'Old regime', used: rawNps, limit: RULES.limits.section80CCD1B, counted: usedNps, roomLeft: RULES.limits.section80CCD1B - usedNps, notes: [importedNotes(['nps']), sip.counts.nps ? sip.counts.nps + ' NPS SIP(s)' : ''].filter(Boolean).join(', ') },
-      { item: 'Section 80D — self & family', section: 'Old regime', used: raw80dSelf, limit: selfLimit, counted: used80dSelf, roomLeft: selfLimit - used80dSelf, notes: tagged80dPolicies.length ? 'Tagged policy premiums replace guessed health premiums.' : importedNotes(['healthSelf']) },
-      { item: 'Section 80D — parents', section: 'Old regime', used: raw80dParents, limit: parentsLimit, counted: used80dParents, roomLeft: parentsLimit - used80dParents, notes: tagged80dPolicies.length ? 'Tagged policy premiums replace guessed health premiums.' : importedNotes(['healthParents']) },
-      { item: 'Employer NPS — 80CCD(2)', section: 'Both regimes', used: employerNps, limit: null, counted: employerNps, roomLeft: null, notes: 'Applied in old and new regime estimates.' },
-      { item: 'HRA exemption', section: 'Old regime', used: hra, limit: null, counted: hra, roomLeft: null, notes: '' },
-      { item: 'Home-loan interest — 24(b)', section: 'Old regime', used: homeInterestUsed, limit: RULES.limits.section24b, counted: Math.min(RULES.limits.section24b, homeInterestUsed), roomLeft: Math.max(0, RULES.limits.section24b - Math.min(RULES.limits.section24b, homeInterestUsed)), notes: notesInterest },
-      { item: 'Other deductions', section: 'Old regime', used: otherDeductions, limit: null, counted: otherDeductions, roomLeft: null, notes: '' }
-    ];
-    return {
-      fyStart: startYear, fy: fyLabel(startYear), fyRange: { start: start, end: end }, gross: gross, grossIncome: gross,
-      rows: rows, oldDeductions: oldDeductions, newDeductions: newDeductions, deductions: { old: oldDeductions, new: newDeductions },
-      taxableOld: taxableOld, taxableNew: taxableNew, taxable: { old: taxableOld, new: taxableNew }, oldTax: oldTax, newTax: newTax,
-      taxes: { old: oldTax, new: newTax }, better: better, saving: Math.abs(oldTax - newTax), breakEven: breakEven,
-      actualOldDeductions: oldDeductions, breakEvenShortfall: breakEven == null ? null : Math.max(0, breakEven - oldDeductions),
-      unused80c: RULES.limits.section80C - used80c, unusedNps: RULES.limits.section80CCD1B - usedNps,
-      imported: { ppf: imported.ppf, life: imported.life, nps: imported.nps, healthSelf: imported.healthSelf, healthParents: imported.healthParents, sipPpf: sip.ppf, sipNps: sip.nps, homePrincipal: principalExact + principalImported, homeInterest: homeInterestUsed, exactHomePayments: exactCount, importedHomeEmis: importedEmiCount }
-    };
-  }
-  function fmt(value) { return FT.ui.fmt(value); }
-  function render(root) {
-    const currentStart = fyStartOf(new Date()), available = Array.from({ length: 6 }, function (_, index) { return currentStart - index; });
-    const selected = available[0], state = FT.Storage.state;
-    root.innerHTML = '<section class="panel"><h1>Tax Planning</h1><div class="tax-controls"><label for="tax-fy">Financial year</label><select id="tax-fy">' + available.map(function (year) { return '<option value="' + year + '">' + FT.ui.esc(fyLabel(year)) + '</option>'; }).join('') + '</select> <button type="button" class="button secondary" id="tax-edit">Edit income &amp; inputs</button></div><div id="tax-results"></div><p class="notice">FY 2026–27 resident-individual slabs. Surcharge, senior-citizen slabs, capital gains and perquisites are not modelled. Illustrative only; this is not tax advice. Tax rules are kept in RULES so they can be updated.</p></section>';
-    const select = root.querySelector('#tax-fy'), output = root.querySelector('#tax-results'); select.value = String(selected);
-    function draw(year) {
-      const result = compute(FT.Storage.state, Number(year));
-      const deductionRows = result.rows.map(function (row) { return '<tr><td>' + FT.ui.esc(row.item) + '</td><td>' + FT.ui.esc(row.section) + '</td><td>' + fmt(row.used) + '</td><td>' + (row.limit == null ? '—' : fmt(row.limit)) + '</td><td>' + fmt(row.counted) + '</td><td>' + (row.roomLeft == null ? '—' : fmt(row.roomLeft)) + '</td><td>' + FT.ui.esc(row.notes) + '</td></tr>'; }).join('');
-      output.innerHTML = '<div class="card-grid"><article class="card">Gross income <strong>' + fmt(result.gross) + '</strong></article><article class="card">Old-regime tax <strong>' + fmt(result.oldTax) + '</strong></article><article class="card">New-regime tax <strong>' + fmt(result.newTax) + '</strong></article><article class="card">Better estimate <strong>' + FT.ui.esc(result.better) + '</strong></article><article class="card">Yearly saving <strong>' + fmt(result.saving) + '</strong></article></div>' +
-        '<h2>Old vs new regime · FY ' + FT.ui.esc(result.fy) + '</h2><div class="table-scroll"><table><thead><tr><th>Regime</th><th>Gross</th><th>Deductions</th><th>Taxable income</th><th>Estimated tax incl. cess</th></tr></thead><tbody><tr><td>Old</td><td>' + fmt(result.gross) + '</td><td>' + fmt(result.oldDeductions) + '</td><td>' + fmt(result.taxableOld) + '</td><td>' + fmt(result.oldTax) + '</td></tr><tr><td>New</td><td>' + fmt(result.gross) + '</td><td>' + fmt(result.newDeductions) + '</td><td>' + fmt(result.taxableNew) + '</td><td>' + fmt(result.newTax) + '</td></tr></tbody></table></div>' +
-        '<p>Break-even: total old-regime deductions of ' + fmt(result.breakEven) + ' are needed for the old regime to be no worse than the new estimate. You have ' + fmt(result.actualOldDeductions) + '; shortfall ' + fmt(result.breakEvenShortfall) + '.</p><p>Unused room: 80C ' + fmt(result.unused80c) + '; 80CCD(1B) ' + fmt(result.unusedNps) + '.</p>' +
-        '<h2>Deductions and imported entries</h2><div class="table-scroll"><table><thead><tr><th>Item</th><th>Section</th><th>Used</th><th>Limit</th><th>Counted</th><th>Room left</th><th>Notes</th></tr></thead><tbody>' + deductionRows + '</tbody></table></div>';
+  };
+  const byKind = {life: [], ppf: [], nps: [], healthSelf: [], healthParents: []};
+  plain.forEach((x) => { const k = kind(x); if (k) byKind[k].push(x); });
+
+  // Premiums recorded as expenses count only when no policy is tagged for that section, so nothing is counted twice.
+  const has80D = policies.some((p) => p.taxSection === '80D');
+  const lic = pol80C > 0 ? 0 : sum(byKind.life, (x) => x.amount);
+  const health80DSelf = has80D ? 0 : sum(byKind.healthSelf, (x) => x.amount);
+  const health80DParents = has80D ? 0 : sum(byKind.healthParents, (x) => x.amount);
+  const ppfEpf = sum(sips.filter((x) => ['ppf', 'epf'].includes(typeOf(x.refId))), (x) => x.amount) + sum(byKind.ppf, (x) => x.amount);
+  const npsAuto = sum(sips.filter((x) => typeOf(x.refId) === 'nps'), (x) => x.amount) + sum(byKind.nps, (x) => x.amount);
+
+  // Home loan: recorded EMI payments (exact split), plus imported EMI entries whose split is estimated from the loan.
+  const homeLoans = state.loans.filter((l) => l.type === 'home');
+  const homePay = homeLoans.flatMap((l) => (l.payments || []).filter((p) => inFy(p.date)));
+  const OTHER_LOAN = /\b(personal|car|vehicle|auto|education|student|gold|business|credit card|cc|two wheeler)\b/;
+  const HOME_WORD = /\b(home|housing|mortgage|hl)\b/;
+  const EMI_WORD = /\b(emi|loan|mortgage|instal\w*)\b/;
+  const homeLoan = homeLoans.slice().sort((a, b) => b.balance - a.balance)[0];
+  const homeEntries = !homeLoan ? [] : plain.filter((x) => {
+    const t = text(x);
+    if (kind(x)) return false;
+    const named = homeLoans.some((l) => l.name && t.includes(String(l.name).toLowerCase()));
+    return (named || HOME_WORD.test(t)) && (EMI_WORD.test(t) || named) && !OTHER_LOAN.test(t.replace(/home loan/g, ''));
+  });
+  const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + (Number(b.slice(5, 7)) - Number(a.slice(5, 7)));
+  /** Interest/principal of an EMI paid on `date`, estimated from the loan's own terms (standard reducing balance). */
+  const split = (loan, x) => {
+    const r = loan.rate / 1200;
+    let bal = NaN;
+    if (loan.original > 0 && loan.startDate && r > 0 && loan.emi > 0) {
+      const n = monthsBetween(loan.startDate, x.date);
+      if (n >= 0) bal = loan.original * Math.pow(1 + r, n) - loan.emi * (Math.pow(1 + r, n) - 1) / r;
     }
-    draw(selected); select.addEventListener('change', function () { draw(select.value); });
-    root.querySelector('#tax-edit').addEventListener('click', function () {
-      const tax = FT.Storage.state.tax || {};
-      FT.ui.openForm({ title: 'Income and tax inputs', fields: [
-        { name: 'grossAnnual', label: 'Gross annual income (0 uses salary × 12)', type: 'number', min: 0, value: tax.grossAnnual || 0 },
-        { name: 'other80c', label: 'Other 80C contributions', type: 'number', min: 0, value: tax.other80c || tax.c80 || 0 },
-        { name: 'extraNps', label: 'Extra NPS contribution (80CCD(1B))', type: 'number', min: 0, value: tax.extraNps || tax.nps1b || 0 },
-        { name: 'employerNps', label: 'Employer NPS (80CCD(2))', type: 'number', min: 0, value: tax.employerNps || 0 },
-        { name: 'hra', label: 'HRA exemption', type: 'number', min: 0, value: tax.hra || 0 },
-        { name: 'homeInterestOverrideOn', label: 'Override home-loan interest?', type: 'select', value: String(!!tax.homeInterestOverrideOn), options: [{ value: 'false', label: 'No; use recorded / estimated interest' }, { value: 'true', label: 'Yes; use my amount' }] },
-        { name: 'homeInterestOverride', label: 'Home-loan interest override', type: 'number', min: 0, value: tax.homeInterestOverride == null ? '' : tax.homeInterestOverride },
-        { name: 'otherDeductions', label: 'Other old-regime deductions', type: 'number', min: 0, value: tax.otherDeductions || tax.other || 0 },
-        { name: 'selfSenior', label: 'Self is a senior citizen for 80D', type: 'select', value: String(!!tax.selfSenior), options: [{ value: 'false', label: 'No' }, { value: 'true', label: 'Yes' }] },
-        { name: 'parentsSenior', label: 'Parents are senior citizens for 80D', type: 'select', value: String(!!tax.parentsSenior), options: [{ value: 'false', label: 'No' }, { value: 'true', label: 'Yes' }] }
-      ], onSubmit: function (values) {
-        FT.Storage.commit(function (draft) { draft.tax = Object.assign({}, draft.tax, values, { selfSenior: values.selfSenior === 'true', parentsSenior: values.parentsSenior === 'true', homeInterestOverrideOn: values.homeInterestOverrideOn === 'true' }); });
-      } });
-    });
-  }
-  FT.Tax = { RULES: RULES, slabTax: slabTax, taxFor: taxFor, fyStartOf: fyStartOf, fyLabel: fyLabel, breakEvenDeductions: breakEvenDeductions, split: split, classifyExpense: classifyExpense, compute: compute, render: render };
-  FT.App.register({ id: 'tax-planning', label: 'Tax Planning', render: render });
-}());
+    if (!(bal > 0)) bal = loan.balance;
+    bal = Math.min(Math.max(bal, 0), loan.original > 0 ? loan.original : bal);
+    const interest = Math.min(x.amount, bal * r);
+    return {interest, principal: Math.max(0, x.amount - interest)};
+  };
+  const est = homeEntries.map((x) => split(homeLoan, x));
+  const homePrincipal = sum(homePay, (p) => Math.max(0, p.principal)) + sum(est, (e) => e.principal);
+  const homeInterestAuto = sum(homePay, (p) => p.interest) + sum(est, (e) => e.interest);
+  const homeInterest = inp.homeInterest > 0 ? inp.homeInterest : homeInterestAuto;
+  const nEntries = (k) => byKind[k].length;
+  const entryNote = (n) => (n ? `${n} recorded / imported entr${n === 1 ? 'y' : 'ies'}` : '');
+
+  const L = RULES.limits;
+  const gross = inp.grossAnnual > 0 ? inp.grossAnnual : state.salary * 12;
+  const c80Raw = lic + pol80C + ppfEpf + homePrincipal + inp.c80;
+  const pol80DSelfAll = pol80DSelf + health80DSelf, pol80DParentsAll = pol80DParents + health80DParents;
+  const c80 = Math.min(c80Raw, L.c80);
+  const npsRaw = npsAuto + inp.nps1b;
+  const nps = Math.min(npsRaw, L.nps1b);
+  const d80SelfCap = inp.selfSenior ? L.d80SelfSenior : L.d80Self,
+        d80ParCap = inp.parentsSenior ? L.d80ParentsSenior : L.d80Parents;
+  const d80 =
+      Math.min(pol80DSelfAll, d80SelfCap) + Math.min(pol80DParentsAll, d80ParCap);
+  const d24b = Math.min(homeInterest, L.homeInterest);
+
+  const rows = [
+    {
+      item: 'Life insurance / LIC premiums',
+      section: '80C',
+      used: lic + pol80C,
+      limit: null,
+      counted: null,
+      note: pol80C > 0 ? 'from your insurance policies' :
+          entryNote(nEntries('life')) ? `from ${entryNote(nEntries('life'))} (LIC / life / term insurance)` : 'from entries mentioning LIC / life / term insurance'
+    },
+    {
+      item: 'PPF / EPF / ELSS contributions',
+      section: '80C',
+      used: ppfEpf,
+      limit: null,
+      counted: null,
+      note: nEntries('ppf') ? `includes ${entryNote(nEntries('ppf'))} mentioning PPF / EPF / ELSS` : 'recorded SIPs into PPF / EPF holdings, and entries mentioning PPF / EPF / ELSS'
+    },
+    {
+      item: 'Home loan principal repaid',
+      section: '80C',
+      used: homePrincipal,
+      limit: null,
+      counted: null,
+      note: homeEntries.length ? `from recorded EMI payments and ${entryNote(homeEntries.length)} for “${homeLoan.name}” (split estimated from its rate)` : 'from recorded EMI payments'
+    },
+    {
+      item: 'Other 80C (ELSS, tuition, payroll EPF…) — your input',
+      section: '80C',
+      used: inp.c80,
+      limit: null,
+      counted: null,
+      note: ''
+    },
+    {
+      item: 'Section 80C total',
+      section: '80C',
+      used: c80Raw,
+      limit: L.c80,
+      counted: c80,
+      total: true
+    },
+    {
+      item: 'NPS — extra 80CCD(1B)',
+      section: '80CCD(1B)',
+      used: npsRaw,
+      limit: L.nps1b,
+      counted: nps,
+      total: true,
+      note: nEntries('nps') ? `includes ${entryNote(nEntries('nps'))} mentioning NPS` : ''
+    },
+    {
+      item: 'Health insurance — self & family',
+      section: '80D',
+      used: pol80DSelfAll,
+      limit: d80SelfCap,
+      counted: Math.min(pol80DSelfAll, d80SelfCap),
+      total: true,
+      note: health80DSelf ? `includes ${entryNote(nEntries('healthSelf'))} (health insurance premiums)` : ''
+    },
+    {
+      item: 'Health insurance — parents',
+      section: '80D',
+      used: pol80DParentsAll,
+      limit: d80ParCap,
+      counted: Math.min(pol80DParentsAll, d80ParCap),
+      total: true,
+      note: health80DParents ? `includes ${entryNote(nEntries('healthParents'))} mentioning parents` : ''
+    },
+    {
+      item: 'Home loan interest',
+      section: '24(b)',
+      used: homeInterest,
+      limit: L.homeInterest,
+      counted: d24b,
+      total: true,
+      note: inp.homeInterest > 0 ? 'your override' : (homeEntries.length ? 'estimated for imported EMI entries; exact for payments recorded with Pay EMI' : '')
+    }
+  ];
+  rows.forEach((r) => {
+    r.room = r.limit === null ? null : Math.max(0, r.limit - r.used);
+  });
+
+  const employerNps = inp.employerNps;
+  const oldDeductions = RULES.old.standardDeduction + inp.hra + c80 + nps +
+      d80 + d24b + inp.other + employerNps;
+  const newDeductions = RULES.new.standardDeduction + employerNps;
+  const oldTaxable = Math.max(0, gross - oldDeductions),
+        newTaxable = Math.max(0, gross - newDeductions);
+  const oldTax = taxFor('old', oldTaxable), newTax = taxFor('new', newTaxable);
+  return {
+    fyStart,
+    fy: fyLabel(fyStart),
+    gross,
+    rows,
+    hra: inp.hra,
+    other: inp.other,
+    employerNps,
+    oldDeductions,
+    newDeductions,
+    oldTaxable,
+    newTaxable,
+    oldTax,
+    newTax,
+    better: oldTax < newTax ? 'old' : 'new',
+    saving: Math.abs(oldTax - newTax),
+    breakEven: breakEvenDeductions(gross, newTax),
+    // the tax saved by each extra ₹1,00,000 of 80C room used, at the old
+    // regime's marginal rate
+    c80Room: Math.max(0, L.c80 - c80Raw),
+    npsRoom: Math.max(0, L.nps1b - npsRaw)
+  };
+}
+
+/* ------------------------------ View ------------------------------ */
+
+let fyStart = fyStartOf();
+
+function render(root) {
+  const {fmt, esc} = FT.ui;
+  const S = FT.Storage, st = S.state;
+  const t = compute(st, fyStart);
+  const inp = st.tax;
+  const rowHtml =
+      t.rows
+          .map(
+              (r) => `<tr class="${r.total ? 'row-total' : ''}"><td>${
+                  esc(r.item)}${
+                  r.note ? `<div class="muted small">${esc(r.note)}</div>` :
+                           ''}</td>
+      <td>${esc(r.section)}</td><td class="num">${
+                  fmt(r.used)}</td><td class="num">${
+                  r.limit === null ? '' : fmt(r.limit)}</td>
+      <td class="num">${
+                  r.counted === null ? '' :
+                                       fmt(r.counted)}</td><td class="num ${
+                  r.room > 0 ?
+                      'pos' :
+                      ''}">${r.room === null ? '' : fmt(r.room)}</td></tr>`)
+          .join('');
+  const oldWins = t.better === 'old';
+
+  root.innerHTML = `
+      <div class="view-head"><h2>Tax Planning</h2>
+        <div class="btn-row"><button class="btn sm" data-action="fy-prev">◀</button><strong>FY ${
+      esc(t.fy)}</strong><button class="btn sm" data-action="fy-next">▶</button>
+          <button class="btn primary" data-action="inputs">Edit income &amp; inputs</button></div></div>
+      ${
+      t.gross > 0 ?
+          '' :
+          '<div class="panel"><p class="alert">Set your salary on the Budget tab, or enter gross annual income under “Edit income & inputs”.</p></div>'}
+      <div class="cards small-cards">
+        <div class="card"><div class="label">Gross income (yearly)</div><div class="value">${
+      fmt(t.gross)}</div></div>
+        <div class="card"><div class="label">Tax — Old regime</div><div class="value ${
+      oldWins ? 'pos' :
+                ''}">${fmt(t.oldTax)}</div><div class="muted small">taxable ${
+      fmt(t.oldTaxable)}</div></div>
+        <div class="card"><div class="label">Tax — New regime</div><div class="value ${
+      oldWins ?
+          '' :
+          'pos'}">${fmt(t.newTax)}</div><div class="muted small">taxable ${
+      fmt(t.newTaxable)}</div></div>
+        <div class="card"><div class="label">Better for you</div><div class="value pos">${
+      t.gross > 0 ? (oldWins ? 'Old regime' : 'New regime') : '—'}</div>
+          <div class="muted small">${
+      t.gross > 0 ? (t.saving < 1 ? 'no difference' :
+                                    'saves ' + fmt(t.saving) + ' a year') :
+                    ''}</div></div>
+      </div>
+      ${
+      t.gross > 0 ?
+          `<div class="panel"><h3>Old vs new regime</h3>
+        <div class="table-wrap"><table><thead><tr><th></th><th class="num">Old regime</th><th class="num">New regime</th></tr></thead><tbody>
+          <tr><td>Gross income</td><td class="num">${
+              fmt(t.gross)}</td><td class="num">${fmt(t.gross)}</td></tr>
+          <tr><td>Standard deduction</td><td class="num">${
+              fmt(RULES.old.standardDeduction)}</td><td class="num">${
+              fmt(RULES.new.standardDeduction)}</td></tr>
+          <tr><td>Chapter VI-A &amp; other deductions (80C, 80D, NPS, 24(b), HRA, other)</td><td class="num">${
+              fmt(t.oldDeductions - RULES.old.standardDeduction -
+                  t.employerNps)}</td><td class="num">${fmt(0)}</td></tr>
+          <tr><td>Employer NPS 80CCD(2) (both regimes)</td><td class="num">${
+              fmt(t.employerNps)}</td><td class="num">${
+              fmt(t.employerNps)}</td></tr>
+          <tr class="row-total"><td>Taxable income</td><td class="num">${
+              fmt(t.oldTaxable)}</td><td class="num">${
+              fmt(t.newTaxable)}</td></tr>
+          <tr class="row-total"><td>Tax incl. 4% cess (after rebate)</td><td class="num">${
+              fmt(t.oldTax)}</td><td class="num">${fmt(t.newTax)}</td></tr>
+        </tbody></table></div>
+        <p>${
+              t.breakEven === null ?
+                  'The old regime cannot beat the new regime at this income.' :
+                  t.breakEven === 0 ?
+                  'The old regime is cheaper even without deductions.' :
+                  `The old regime only wins if your <strong>total old-regime deductions exceed ${
+                      fmt(t.breakEven)}</strong> (including the ${
+                      fmt(RULES.old
+                              .standardDeduction)} standard deduction). You have ${
+                      fmt(t.oldDeductions)}${
+                      t.oldDeductions >= t.breakEven ?
+                          ' — enough.' :
+                          ` — ${
+                              fmt(t.breakEven -
+                                  t.oldDeductions)} short.`}`}</p></div>` :
+          ''}
+      <div class="panel"><h3>Deductions used this year (old regime)</h3>
+        <div class="table-wrap"><table><thead><tr><th>Item</th><th>Section</th><th class="num">Used</th><th class="num">Limit</th><th class="num">Counted</th><th class="num">Room left</th></tr></thead>
+        <tbody>${rowHtml}</tbody></table></div>
+        <p class="muted small">Used amounts come from this financial year's recorded expenses, SIPs and EMI payments, your insurance policies tagged for 80C / 80D, and the inputs you enter. Employer EPF and payroll deductions are not tracked — add them under "Other 80C".
+          ${
+      t.c80Room > 0 || t.npsRoom > 0 ?
+          `Unused room: ${fmt(t.c80Room)} in 80C and ${
+              fmt(t.npsRoom)} in NPS 80CCD(1B).` :
+          ''}</p></div>
+      <p class="muted small">Illustrative estimate using FY 2026-27 resident-individual slabs, the 87A rebate with marginal relief, and 4% cess. Surcharge (income above ₹50 lakh), senior-citizen slabs, capital gains and perquisites are not modelled. Rules change — confirm with a tax professional before filing. Not tax advice.</p>`;
+
+  root.onclick = (e) => {
+    const b = e.target.closest('[data-action]');
+    if (!b) return;
+    switch (b.dataset.action) {
+      case 'fy-prev':
+        fyStart -= 1;
+        return FT.App.render();
+      case 'fy-next':
+        fyStart += 1;
+        return FT.App.render();
+      case 'inputs':
+        return FT.ui.openForm({
+          title: 'Tax inputs',
+          submitLabel: 'Save',
+          fields: [
+            {
+              name: 'grossAnnual',
+              label: 'Gross annual income (₹)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.grossAnnual,
+              hint: `0 = use salary × 12 (${
+                  fmt(st.salary *
+                      12)}). Use your gross CTC / taxable salary, not take-home.`
+            },
+            {
+              name: 'c80',
+              label: 'Other 80C investments (₹/yr)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.c80,
+              hint: 'ELSS, tuition fees, payroll EPF, tax-saver FD, etc.'
+            },
+            {
+              name: 'nps1b',
+              label: 'Extra NPS 80CCD(1B) not recorded here (₹/yr)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.nps1b
+            },
+            {
+              name: 'employerNps',
+              label: 'Employer NPS contribution 80CCD(2) (₹/yr)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.employerNps,
+              hint:
+                  'Deductible in both regimes (limits depend on basic salary — check yours).'
+            },
+            {
+              name: 'hra',
+              label: 'HRA exemption (₹/yr, old regime)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.hra
+            },
+            {
+              name: 'homeInterest',
+              label: 'Home loan interest override (₹/yr)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.homeInterest,
+              hint: '0 = use interest from recorded home-loan EMI payments.'
+            },
+            {
+              name: 'other',
+              label: 'Other old-regime deductions (₹/yr)',
+              type: 'number',
+              min: 0,
+              step: 'any',
+              value: inp.other,
+              hint: 'e.g. 80E education-loan interest, 80G donations.'
+            },
+            {
+              name: 'selfSenior',
+              label: '80D: self/family includes a senior citizen?',
+              type: 'select',
+              value: inp.selfSenior ? 'yes' : 'no',
+              options: [
+                {value: 'no', label: 'No (limit ₹25,000)'},
+                {value: 'yes', label: 'Yes (limit ₹50,000)'}
+              ]
+            },
+            {
+              name: 'parentsSenior',
+              label: '80D: parents are senior citizens?',
+              type: 'select',
+              value: inp.parentsSenior ? 'yes' : 'no',
+              options: [
+                {value: 'no', label: 'No (limit ₹25,000)'},
+                {value: 'yes', label: 'Yes (limit ₹50,000)'}
+              ]
+            }
+          ],
+          onSubmit(v) {
+            S.commit((s) => {
+              s.tax = Object.assign({}, v, {
+                selfSenior: v.selfSenior === 'yes',
+                parentsSenior: v.parentsSenior === 'yes'
+              });
+            });
+          }
+        });
+    }
+  };
+  root.onchange = null;
+}
+
+FT.Tax = {
+  RULES,
+  slabTax,
+  taxFor,
+  fyStartOf,
+  fyLabel,
+  breakEvenDeductions,
+  compute,
+  render
+};
+})();

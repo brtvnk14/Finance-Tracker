@@ -1,45 +1,57 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f7fb">
   <title>Finance Tracker</title>
-  <link rel="stylesheet" href="css/styles.css">
-  <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+  <meta name="theme-color" content="#4f7cff">
+
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/styles.css">
 </head>
+
 <body>
   <header class="topbar">
-    <button class="icon-button menu-toggle" id="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
-    <a class="brand" href="#dashboard">💰 Finance Tracker</a>
-    <div class="top-actions">
-      <button class="button secondary" id="undo-button" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
-      <button class="button secondary" id="redo-button" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
-      <label class="sr-only" for="profile-select">Profile</label><select id="profile-select" hidden aria-label="Profile"></select>
-      <button class="button secondary" id="lock-button" type="button" hidden>Lock</button>
-      <button class="button secondary" id="passcode-change-button" type="button" hidden>Change passcode</button>
-      <button class="button secondary" id="passcode-remove-button" type="button" hidden>Remove passcode</button>
-      <label class="sr-only" for="lock-timeout">Lock after inactivity</label><select id="lock-timeout" aria-label="Lock after inactivity" hidden><option value="0">Never lock</option><option value="1">Lock after 1 minute</option><option value="5">Lock after 5 minutes</option><option value="10">Lock after 10 minutes</option><option value="30">Lock after 30 minutes</option></select>
-      <button class="button secondary" id="install-button" type="button" hidden>Install app</button>
-      <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch to dark theme" title="Toggle theme">◐</button>
+    <div class="brand-wrap">
+      <button id="menu-btn" class="btn sm" type="button" aria-controls="sidebar" aria-expanded="true"
+        title="Show or hide the menu">☰</button>
+      <div class="brand">💰 Finance Tracker</div>
+    </div>
+    <div class="btn-row">
+      <button id="undo-btn" class="btn sm" type="button" disabled="" title="Undo the last change (Ctrl+Z)">↶Undo</button>
+      <button id="redo-btn" class="btn sm" type="button" disabled="" title="Redo (Ctrl+Y)">↷ Redo</button>
+      <select id="profile-select" class="profile-select" aria-label="Profile"></select>
+      <button id="lock-btn" class="btn sm" type="button" hidden="">🔒 Lock</button>
+      <button id="install-btn" class="btn sm" type="button" hidden="">⬇ Install app</button>
+      <button id="theme-toggle" class="btn sm" type="button" aria-label="Toggle dark mode">🌙 Dark</button>
     </div>
   </header>
-  <nav class="quick-tabs" aria-label="Quick navigation" id="quick-tabs"></nav>
+  <!-- Top tabs: a few shortcuts. The side menu lists every section, grouped by category. -->
+  <nav id="nav" class="tabs" aria-label="Quick navigation"></nav>
   <div class="layout">
-    <button class="menu-backdrop" id="menu-backdrop" type="button" aria-label="Close menu" tabindex="-1"></button>
-    <aside class="side-menu" id="side-menu" aria-label="Main navigation"></aside>
-    <main class="container">
-      <div id="banner-area" class="banner-area" aria-live="polite"></div>
-      <div id="view-root" tabindex="-1"></div>
-    </main>
+    <aside id="sidebar" class="sidebar" aria-label="All sections"></aside>
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden=""></div>
+    <div class="content">
+      <div id="banner" class="container" style="padding-bottom:0"></div>
+      <main id="view" class="container" aria-live="polite"></main>
+    </div>
   </div>
-  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
-  <div id="dialog-host"></div>
+
+  <dialog id="modal"></dialog>
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+
+  <noscript>
+    <p style="padding:2rem">This app needs JavaScript enabled.</p>
+  </noscript>
+
+  <!-- Classic scripts (not ES modules) so the app works from file:// -->
+  <!-- Optional: Chart.js 4.4.7 (MIT), stored locally — no CDN. Select it on the Data tab. -->
+  <script src="js/vendor/chart.umd.min.js"></script>
   <script src="js/storage.js"></script>
   <script src="js/charts.js"></script>
-  <script src="js/app.js?v=20261214"></script>
+  <script src="js/app.js"></script>
   <script src="js/lock.js"></script>
   <script src="js/autobackup.js"></script>
   <script src="js/budget.js"></script>
@@ -47,7 +59,7 @@
   <script src="js/simulator.js"></script>
   <script src="js/accounts.js"></script>
   <script src="js/cards.js"></script>
-  <script src="js/expenses.js?v=20261214"></script>
+  <script src="js/expenses.js"></script>
   <script src="js/recurring.js"></script>
   <script src="js/investments.js"></script>
   <script src="js/liveprices.js"></script>
@@ -61,8 +73,9 @@
   <script src="js/advisor.js"></script>
   <script src="js/tax.js"></script>
   <script src="js/reports.js"></script>
-  <script src="js/importer.js?v=20261214"></script>
-  <script src="js/statements.js?v=20261214"></script>
-  <script src="js/links.js?v=20261214"></script>
+  <script src="js/importer.js"></script>
+  <script src="js/statements.js"></script>
+  <script src="js/links.js"></script>
 </body>
+
 </html>
