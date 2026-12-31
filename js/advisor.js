@@ -112,7 +112,7 @@
         key: 'debt',
         label: 'Debt load (EMIs vs salary)',
         value: clamp(100 - (m.dti - 20) * (100 / 30)),
-        detail: `${m.dti.toFixed(0)}% of salary`\
+        detail: `${m.dti.toFixed(0)}% of salary`
       });
       parts.push({
         key: 'save',
