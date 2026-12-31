@@ -1,258 +1,278 @@
+/*
+ * links.js — connect imported bank rows (statement CSV/Excel or pasted SMS) to the rest of the app:
+ *   loan EMI        → records a real EMI payment (interest/principal split, lower loan balance)
+ *   credit card bill→ pays the card down and logs a card payment (a transfer, not spending)
+ *   own-account move→ one transfer instead of an expense plus an income
+ *   SIP             → adds to the investment holding
+ *   insurance / bill→ logs the premium and moves the next due date
+ *
+ * suggest()  proposes a link for a row (with a "sure" flag; unsure ones are only offered, never applied by default)
+ * options()  lists everything a row could be linked to (for the dropdown)
+ * resolve()  turns a chosen "kind:id" key into a link
+ * apply()    performs the link inside Storage.commit
+ * A row is { date, type:'expense'|'income', amount, note, accountId }.
+ */
 (function () {
   'use strict';
-  const FT = window.FT = window.FT || {};
+  const FT = (window.FT = window.FT || {});
 
-  function norm(value) { return String(value == null ? '' : value).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim(); }
-  function words(value) {
-    const generic = new Set(['the','and','from','to','for','bank','banks','ltd','limited','loan','emi','card','credit','debit','home','personal','insurance','policy','premium','payment','paid','pay','nach','ach','ecs','account','acct','imps','upi','neft','transfer','trf','sms','inr','rs']);
-    return norm(value).split(' ').filter(function (word) { return word.length >= 3 && !generic.has(word); });
+  const norm = (s) => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const GEN = new Set(['bank', 'ltd', 'limited', 'pvt', 'private', 'india', 'indian', 'finance', 'financial', 'card', 'cards', 'credit', 'debit', 'account', 'payment',
+    'the', 'and', 'for', 'upi', 'neft', 'imps', 'rtgs', 'nach', 'ach', 'ecs', 'auto', 'transfer', 'trf', 'policy', 'plan', 'fund', 'mutual', 'growth', 'direct',
+    'regular', 'savings', 'salary', 'current', 'loan', 'emi', 'home', 'personal', 'housing', 'service', 'services', 'corp', 'company', 'mob', 'ref', 'info', 'bill',
+    'paid', 'from', 'via', 'self', 'own', 'life', 'health', 'insurance', 'premium', 'account', 'a/c']);
+  const brand = (s) => norm(s).split(' ').filter((w) => w.length >= 3 && !GEN.has(w) && !/^\d+$/.test(w));
+  const hits = (words, text) => words.filter((w) => text.includes(w)).length;
+  const day = (s) => Math.round(new Date(s + 'T00:00:00').getTime() / 86400000);
+  const near = (a, b, days) => Math.abs(day(a) - day(b)) <= days;
+  const sameAmt = (a, b) => Math.abs(a - b) <= 0.5;
+  const addDays = (s, n) => { const d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  const STEP = { once: 0, monthly: 1, quarterly: 3, halfyearly: 6, yearly: 12 };
+
+  const LOAN_TYPE = { home: /\b(home|housing|hl|mortgage)\b/, personal: /\b(personal|pl)\b/, car: /\b(car|auto|vehicle|vl)\b/, education: /\b(education|edu|student)\b/, 'credit-card': /\b(credit card|cc)\b/ };
+
+  /** Pick the best candidate: sure when it is clearly ahead of the runner-up. */
+  function pick(cands, min) {
+    const ok = cands.filter((c) => c.ev && c.score >= min).sort((a, b) => b.score - a.score);
+    if (!ok.length) return null;
+    const lead = ok.length === 1 || ok[0].score - ok[1].score >= 2;
+    return Object.assign({}, ok[0], { sure: lead && ok[0].score >= min + 1 });
   }
-  function hits(text, name) {
-    const hay = ' ' + norm(text) + ' ', needles = words(name);
-    let count = 0;
-    needles.forEach(function (needle) { if (hay.indexOf(' ' + needle + ' ') >= 0) count++; });
-    return count;
+
+  /* ------------------------------ Candidates ------------------------------ */
+
+  function loanLink(state, row) {
+    if (row.type !== 'expense') return null;
+    const t = norm(row.note);
+    const emiWord = /\b(emi|loan|nach|ach|ecs|instal\w*|repay\w*|lan|pl|hl)\b/.test(t);
+    const cands = state.loans.filter((l) => l.balance > 0.5 && l.emi > 0).map((l) => {
+      let s = 0, ev = emiWord;
+      const lh = hits(brand(l.lender), t), nh = hits(brand(l.name), t), th = LOAN_TYPE[l.type] && LOAN_TYPE[l.type].test(t);
+      s += lh * 2 + nh + (th ? 2 : 0) + (emiWord ? 1 : 0);
+      if (lh || nh || th) ev = true;
+      const d = Math.abs(row.amount - l.emi);
+      s += d <= Math.max(1, l.emi * 0.005) ? 3 : d <= l.emi * 0.1 ? 1 : -2;
+      const exists = (l.payments || []).some((p) => p.date.slice(0, 7) === row.date.slice(0, 7) && Math.abs(p.amount - row.amount) < 1);
+      return { kind: 'loan', id: l.id, score: s, ev, exists, label: `Loan EMI — ${l.name}` };
+    });
+    return pick(cands, 4);
   }
-  function last4(value) { return String(value == null ? '' : value).replace(/\D/g,'').slice(-4); }
-  function month(date) { return String(date || '').slice(0,7); }
-  function daysApart(a,b) {
-    const da=Date.parse(String(a||'')+'T00:00:00'), db=Date.parse(String(b||'')+'T00:00:00');
-    return Number.isFinite(da)&&Number.isFinite(db)?Math.abs(da-db)/86400000:999;
+
+  function cardLink(state, row) {
+    if (row.type !== 'expense' || !(state.cards || []).length) return null;
+    const raw = String(row.note || ''), t = norm(raw);
+    const cardWord = /\b(credit card|cc pay\w*|ccpay\w*|card bill|card payment|cardpay\w*|card repay\w*|card dues|billdesk|cred club|cred)\b/.test(t) || /\bcc\b/.test(t);
+    if (!cardWord) return null;
+    const cands = state.cards.map((c) => {
+      let s = 2;
+      if (c.last4 && new RegExp('(^|[^0-9])' + c.last4 + '([^0-9]|$)').test(raw)) s += 3;
+      s += hits(brand(c.bank), t) * 2 + hits(brand(c.name), t);
+      const exists = state.expenses.some((x) => x.type === 'transfer' && x.toId === c.id && sameAmt(x.amount, row.amount) && near(x.date, row.date, 2));
+      return { kind: 'card', id: c.id, score: s, ev: true, exists, label: `Card bill — ${c.name}` };
+    });
+    // One card → sure; several → need a distinguishing hit
+    if (cands.length === 1) return Object.assign({}, cands[0], { sure: true });
+    return pick(cands, 4);
   }
-  function amountMatch(a,b,tolerance) { a=Number(a)||0;b=Number(b)||0;return b>0&&Math.abs(a-b)<=Math.abs(b)*tolerance; }
-  function keyOf(kind,id) { return kind+':'+id; }
 
-  function candidate(state,row,kind,id,label,sure,exists,convertId) {
-    return { kind:kind,id:id,key:keyOf(kind,id),label:label,sure:!!sure,exists:!!exists,convertId:convertId||'' };
+  /** The other half of a transfer already recorded in `acc` (an unlinked opposite entry, same amount, ±1 day). */
+  function counterpart(state, row, acc) {
+    const want = row.type === 'expense' ? 'income' : 'expense';
+    return state.expenses.find((x) => x.type === want && x.accountId === acc.id && !x.source && !x.paymentId && !x.recurId
+      && sameAmt(x.amount, row.amount) && near(x.date, row.date, 1)) || null;
   }
 
-  function suggest(state,row) {
-    state=state||{};row=row||{};
-    const text=row.note||'', type=row.type||'expense', amount=Number(row.amount)||0, hay=' '+norm(text)+' ';
-    const possible=[];
+  function transferLinks(state, row) {
+    if (!row.accountId || !state.accounts.some((a) => a.id === row.accountId)) return null;
+    const raw = String(row.note || ''), t = norm(raw);
+    const mine = state.accounts.find((a) => a.id === row.accountId);
+    const myBrand = new Set(brand(mine.name).concat(brand(mine.bank)));
+    const word = /\b(self|own|transfer|trf|neft|imps|rtgs|fund transfer|ib funds|to a c|from a c|a c)\b/.test(t) || /\bupi\b/.test(t);
+    const cands = state.accounts.filter((a) => a.id !== row.accountId).map((a) => {
+      let note = 0;
+      if (a.last4 && new RegExp('(^|[^0-9])' + a.last4 + '([^0-9]|$)').test(raw)) note += 3;
+      const own = brand(a.name).concat(brand(a.bank)).filter((w) => !myBrand.has(w));   // words that name this account but not the statement's own
+      if (word && hits(own, t)) note += 2;
+      const cp = counterpart(state, row, a);
+      const exists = state.expenses.some((x) => x.type === 'transfer' && sameAmt(x.amount, row.amount) && near(x.date, row.date, 1)
+        && (row.type === 'expense' ? x.accountId === row.accountId && x.toId === a.id : x.accountId === a.id && x.toId === row.accountId));
+      const dir = row.type === 'expense' ? 'to' : 'from';
+      return { kind: 'transfer', id: a.id, score: note + (cp ? 2 : 0), ev: note > 0 || !!cp, noteEv: note > 0, exists, convertId: cp ? cp.id : '',
+        label: `Transfer ${dir} — ${a.name}${cp ? ` (matches ${FT.ui.fmt(cp.amount)} already recorded)` : ''}` };
+    });
+    const best = pick(cands, 2);
+    if (!best) return null;
+    return Object.assign(best, { sure: best.noteEv && best.sure });   // a coincidence of amounts alone is only a suggestion
+  }
 
-    if (type==='expense') {
-      (state.loans||[]).forEach(function (loan) {
-        if (!loan || Number(loan.balance)<=0.5) return;
-        const brand=hits(text,(loan.lender||''))*2,name=hits(text,(loan.name||'')),loanType=/\b(home|housing|mortgage)\b/.test(hay)?2:/\b(personal|pl)\b/.test(hay)?2:/\b(car|auto|vehicle)\b/.test(hay)?2:/\b(education|student)\b/.test(hay)?2:/\b(credit.?card|card.?loan)\b/.test(hay)?2:0;
-        const emiText=/\b(emi|loan|nach|ach|ecs|instalment|installment|repay|repayment)\b/.test(hay)?2:0;
-        const emi=Number(loan.emi)||0, pct=emi&&amount?Math.abs(amount-emi)/emi:1;
-        const amountScore=pct<=0.005?3:pct<=0.10?1:-2;
-        const score=brand+name+loanType+emiText+amountScore;
-        if (score>=4) {
-          const exists=(loan.payments||[]).some(function(p){return month(p.date)===month(row.date)&&Math.abs((Number(p.amount)||0)-amount)<=1;});
-          possible.push(candidate(state,row,'loan',loan.id,loan.name||loan.lender||'Loan',brand+name+loanType>=4,exists));
-        }
-      });
+  function sipLink(state, row) {
+    if (row.type !== 'expense') return null;
+    const t = norm(row.note);
+    const sipWord = /\b(sip|mutual fund|mf|bse star|amc|nps|ppf|zerodha coin|groww|kuvera|etmoney|smallcase|elss)\b/.test(t);
+    const cands = state.investments.filter((i) => i.type !== 'stock').map((i) => {
+      const nh = hits(brand(i.name), t);
+      let s = nh * 2;
+      if ((i.type === 'nps' && /\bnps\b/.test(t)) || (i.type === 'ppf' && /\bppf\b/.test(t)) || (i.type === 'epf' && /\bepf\b/.test(t))) s += 2;
+      if (i.type === 'mutual-fund' && /\b(sip|mutual fund|mf|elss|bse star|amc)\b/.test(t)) s += 1;
+      if (i.sip > 0) s += Math.abs(row.amount - i.sip) <= 1 ? 3 : 0;
+      const exists = state.expenses.some((x) => x.source === 'sip' && x.refId === i.id && sameAmt(x.amount, row.amount) && near(x.date, row.date, 3));
+      return { kind: 'sip', id: i.id, score: s, ev: sipWord || nh > 0, exists, label: `SIP — ${i.name}` };
+    });
+    return pick(cands, 4);
+  }
 
-      const cardPayment=/\b(credit.?card|cc.?payment|card.?bill|card.?repayment|cardpay|billdesk|cred)\b/.test(hay);
-      if (cardPayment) (state.cards||[]).forEach(function(card){
-        let score=1,last=last4(row.note),digits=last4(card.last4);
-        if(last&&digits&&last===digits)score+=3;
-        if(hits(text,card.name||''))score+=2;
-        if(hits(text,card.bank||''))score+=2;
-        const sure=score>=3||(state.cards||[]).length===1;
-        const exists=(state.expenses||[]).some(function(tx){return tx.type==='transfer'&&tx.category==='Card Payment'&&tx.toId===card.id&&Math.abs((Number(tx.amount)||0)-amount)<=1&&daysApart(tx.date,row.date)<=2;});
-        possible.push(candidate(state,row,'card',card.id,card.name||card.bank||'Card',sure,exists));
-      });
+  function coverLink(state, row) {
+    if (row.type !== 'expense') return null;
+    const raw = String(row.note || ''), t = norm(raw);
+    const insWord = /\b(insurance|premium|lic|life|policy|health|mediclaim)\b/.test(t);
+    const m = (amount) => { const d = Math.abs(row.amount - amount); return d <= Math.max(1, amount * 0.02) ? 3 : d <= amount * 0.25 ? 1 : -2; };
+    const cands = [];
+    (state.insurance || []).filter((p) => p.active && p.premium > 0).forEach((p) => {
+      let s = 0, ev = false;
+      const no = String(p.policyNo || '').replace(/\D/g, '');
+      if (no.length >= 5 && raw.replace(/\D/g, ' ').split(' ').some((n) => n === no || (n.length >= 5 && no.endsWith(n)))) { s += 5; ev = true; }
+      const ih = hits(brand(p.insurer), t), nh = hits(brand(p.name), t);
+      if (ih || nh) ev = true;
+      if (insWord) { s += 1; ev = true; }
+      s += ih * 2 + nh + m(p.premium);
+      cands.push({ kind: 'insurance', id: p.id, score: s, ev, label: `Insurance — ${p.name}` });
+    });
+    (state.bills || []).filter((b) => b.active && b.amount > 0).forEach((b) => {
+      const nh = hits(brand(b.name), t);
+      if (!nh) return;
+      cands.push({ kind: 'bill', id: b.id, score: nh * 2 + m(b.amount) + 1, ev: true, label: `Bill — ${b.name}` });
+    });
+    return pick(cands, 4);
+  }
 
-      (state.accounts||[]).forEach(function(account){
-        if(account.id===row.accountId)return;
-        const transferWords=/\b(to|from|trf|transfer|imps|neft|upi|account|acct|a\/c)\b/.test(hay);
-        let score=0,last=last4(row.note),own=last4(account.last4);
-        if(last&&own&&last===own)score+=3;
-        score+=hits(text,account.name||account.bank||'')*2;
-        if(transferWords)score+=2;
-        let convertId='';
-        (state.expenses||[]).forEach(function(tx){
-          if(tx.type==='income'&&!tx.source&&tx.accountId===account.id&&Math.abs((Number(tx.amount)||0)-amount)<=1&&daysApart(tx.date,row.date)<=1)convertId=tx.id;
-        });
-        if(convertId)score+=2;
-        if(score>=4){
-          const exists=(state.expenses||[]).some(function(tx){return tx.type==='transfer'&&tx.accountId===row.accountId&&tx.toId===account.id&&Math.abs((Number(tx.amount)||0)-amount)<=1&&daysApart(tx.date,row.date)<=2;});
-          const noteEvidence=(last&&own&&last===own)||hits(text,account.name||account.bank||'')>0;
-          possible.push(candidate(state,row,'transfer',account.id,'Transfer '+(account.name||account.bank||''),noteEvidence&&transferWords,exists,convertId));
-        }
-      });
+  /* ------------------------------ Public API ------------------------------ */
 
-      (state.investments||[]).forEach(function(inv){
-        if(!inv||inv.type==='stock')return;
-        const textHit=hits(text,inv.name||'')*2,sipWording=/\b(sip|systematic|mutual fund|bse star|nps|ppf|epf)\b/.test(hay)?1:0,typeWord=/\b(nps|ppf|epf)\b/.test(hay)?2:0;
-        const sipAmount=Number(inv.sip)||0,pct=sipAmount&&amount?Math.abs(amount-sipAmount)/sipAmount:1;
-        const amountScore=pct<=0.005?3:0,score=textHit+sipWording+typeWord+amountScore;
-        if(score>=4&&(sipWording||textHit)){
-          const exists=(state.expenses||[]).some(function(tx){return tx.source==='sip'&&tx.refId===inv.id&&Math.abs((Number(tx.amount)||0)-amount)<=1&&daysApart(tx.date,row.date)<=3;});
-          possible.push(candidate(state,row,'sip',inv.id,inv.name||'SIP',textHit>=2||typeWord>=2,exists));
-        }
-      });
+  const keyOf = (l) => (l ? `${l.kind}:${l.id}` : '');
 
-      (state.insurance||[]).forEach(function(policy){
-        if(!policy||policy.active===false||!(Number(policy.premium)>0))return;
-        const hayText=' '+norm(text)+' ',policyNo=String(policy.policyNo||'').replace(/\D/g,'');
-        let score=0;
-        if(policyNo&&norm(text).replace(/[^a-z0-9]/g,'').indexOf(policyNo)>=0)score+=5;
-        score+=hits(text,policy.insurer||'')*2+hits(text,policy.name||'');
-        if(/\b(insurance|insur|premium|lic)\b/.test(hayText))score+=1;
-        const premium=Number(policy.premium)||0,pct=premium&&amount?Math.abs(amount-premium)/premium:1;
-        score+=pct<=0.02?3:pct<=0.25?1:-2;
-        if(score>=4)possible.push(candidate(state,row,'insurance',policy.id,policy.name||policy.insurer||'Insurance',score>=6,false));
-      });
+  /** Best suggestion for a row → { kind, id, key, label, sure, exists } or null. */
+  function suggest(state, row) {
+    const found = [loanLink, cardLink, transferLinks, sipLink, coverLink].map((f) => f(state, row)).filter(Boolean);
+    const best = found.find((c) => c.sure) || found[0];
+    return best ? Object.assign(best, { key: keyOf(best) }) : null;
+  }
 
-      (state.bills||[]).forEach(function(bill){
-        if(!bill||bill.active===false)return;
-        const score=hits(text,bill.name||'')?5:0;
-        if(score>=4)possible.push(candidate(state,row,'bill',bill.id,bill.name||'Bill',true,false));
-      });
-    } else if (type==='income') {
-      (state.accounts||[]).forEach(function(account){
-        if(account.id===row.accountId)return;
-        const hayText=' '+norm(text)+' ',last=last4(row.note),own=last4(account.last4);
-        let score=(last&&own&&last===own?3:0)+hits(text,account.name||account.bank||'')*2;
-        if(/\b(from|credit|credited|received|deposit|imps|upi|neft)\b/.test(hayText))score+=2;
-        if(score>=4){
-          let convertId='',exists=false;
-          (state.expenses||[]).forEach(function(tx){if(tx.type==='expense'&&!tx.source&&tx.accountId===row.accountId&&tx.amount===amount&&daysApart(tx.date,row.date)<=1&&tx.category==='Transfer')convertId=tx.id;});
-          (state.expenses||[]).forEach(function(tx){if(tx.type==='transfer'&&tx.toId===row.accountId&&tx.accountId===account.id&&tx.amount===amount&&daysApart(tx.date,row.date)<=2)exists=true;});
-          possible.push(candidate(state,row,'transfer',account.id,'Transfer from '+(account.name||account.bank||''),(last&&own&&last===own)||hits(text,account.name||account.bank||'')>0,exists,convertId));
-        }
-      });
+  /** Everything this row could be linked to → [{ key, label }]. */
+  function options(state, row) {
+    const out = [];
+    if (row.type === 'expense') {
+      state.loans.filter((l) => l.balance > 0.5).forEach((l) => out.push({ key: `loan:${l.id}`, label: `Loan EMI — ${l.name}` }));
+      (state.cards || []).forEach((c) => out.push({ key: `card:${c.id}`, label: `Card bill — ${c.name}` }));
     }
-
-    if (!possible.length) return null;
-    const sure=possible.filter(function(x){return x.sure&&(!x.exists);});
-    if(sure.length) {
-      sure.sort(function(a,b){return (b.sure?1:0)-(a.sure?1:0);});
-      return sure[0];
+    if (row.accountId) state.accounts.filter((a) => a.id !== row.accountId).forEach((a) => out.push({ key: `transfer:${a.id}`, label: `Transfer ${row.type === 'expense' ? 'to' : 'from'} — ${a.name}` }));
+    if (row.type === 'expense') {
+      state.investments.filter((i) => i.type !== 'stock').forEach((i) => out.push({ key: `sip:${i.id}`, label: `SIP — ${i.name}` }));
+      (state.insurance || []).filter((p) => p.active).forEach((p) => out.push({ key: `insurance:${p.id}`, label: `Insurance — ${p.name}` }));
+      (state.bills || []).filter((b) => b.active).forEach((b) => out.push({ key: `bill:${b.id}`, label: `Bill — ${b.name}` }));
     }
-    return possible.find(function(x){return !x.exists;})||possible[0];
+    return out;
   }
 
-  function options(state,row) {
-    state=state||{};row=row||{};const list=[];
-    if(row.type==='expense') {
-      (state.loans||[]).forEach(function(x){if(Number(x.balance)>0.5)list.push({value:keyOf('loan',x.id),label:x.name||x.lender||'Loan',kind:'loan'});});
-      (state.cards||[]).forEach(function(x){list.push({value:keyOf('card',x.id),label:x.name||x.bank||'Card',kind:'card'});});
-      (state.accounts||[]).forEach(function(x){if(x.id!==row.accountId)list.push({value:keyOf('transfer',x.id),label:'Transfer '+(x.name||x.bank||''),kind:'transfer'});});
-      (state.investments||[]).forEach(function(x){if(x.type!=='stock')list.push({value:keyOf('sip',x.id),label:x.name||'SIP',kind:'sip'});});
-      (state.insurance||[]).forEach(function(x){if(x.active!==false&&Number(x.premium)>0)list.push({value:keyOf('insurance',x.id),label:x.name||x.insurer||'Insurance',kind:'insurance'});});
-      (state.bills||[]).forEach(function(x){if(x.active!==false)list.push({value:keyOf('bill',x.id),label:x.name||'Bill',kind:'bill'});});
-    } else {
-      (state.accounts||[]).forEach(function(x){if(x.id!==row.accountId)list.push({value:keyOf('transfer',x.id),label:'Transfer from '+(x.name||x.bank||''),kind:'transfer'});});
+  /** Turn a chosen key into a link object (or null when the target is gone or does not fit the row). */
+  function resolve(state, row, key) {
+    if (!key) return null;
+    const i = key.indexOf(':'), kind = key.slice(0, i), id = key.slice(i + 1);
+    const opt = options(state, row).find((o) => o.key === key);
+    if (!opt) return null;
+    const link = { kind, id, key, label: opt.label };
+    if (kind === 'transfer') {
+      const acc = state.accounts.find((a) => a.id === id);
+      const cp = acc ? counterpart(state, row, acc) : null;
+      if (cp) link.convertId = cp.id;
     }
-    return list;
+    return link;
   }
 
-  function resolve(state,row,key) {
-    if(!key)return null;
-    const parts=String(key).split(':'),kind=parts.shift(),id=parts.join(':'),rowType=row&&row.type;
-    if(kind==='loan') { const x=(state.loans||[]).find(function(v){return v.id===id&&Number(v.balance)>0.5;});if(rowType!=='expense'||!x)return null;return candidate(state,row,kind,id,x.name||x.lender||'Loan',false,false); }
-    if(kind==='card') { const x=(state.cards||[]).find(function(v){return v.id===id;});if(rowType!=='expense'||!x)return null;return candidate(state,row,kind,id,x.name||x.bank||'Card',false,false); }
-    if(kind==='transfer') { const x=(state.accounts||[]).find(function(v){return v.id===id&&v.id!==row.accountId;});if(!x)return null;return candidate(state,row,kind,id,x.name||x.bank||'Transfer',false,false); }
-    if(kind==='sip') { const x=(state.investments||[]).find(function(v){return v.id===id&&v.type!=='stock';});if(rowType!=='expense'||!x)return null;return candidate(state,row,kind,id,x.name||'SIP',false,false); }
-    if(kind==='insurance') { const x=(state.insurance||[]).find(function(v){return v.id===id&&v.active!==false&&Number(v.premium)>0;});if(rowType!=='expense'||!x)return null;return candidate(state,row,kind,id,x.name||x.insurer||'Insurance',false,false); }
-    if(kind==='bill') { const x=(state.bills||[]).find(function(v){return v.id===id&&v.active!==false;});if(rowType!=='expense'||!x)return null;return candidate(state,row,kind,id,x.name||'Bill',false,false); }
-    return null;
-  }
+  /**
+   * Perform a link (call inside Storage.commit). ctx = { accountId, adjust, applyLinks }:
+   *   adjust      — change bank-account balances (statement rows already in your balance should not)
+   *   applyLinks  — change loan balances, card balances, holdings and due dates
+   * Returns true when the row was fully handled, false to fall back to a plain transaction.
+   */
+  function apply(state, row, link, ctx) {
+    const S = FT.Storage, A = FT.Accounts;
+    const acc = ctx.accountId || row.accountId || '';
+    const moveAcc = (id, delta) => { if (ctx.adjust && id) A.adjust(state, id, delta); };
+    const base = (extra) => Object.assign({ id: S.uid('x'), type: 'expense', date: row.date, category: 'Other', amount: row.amount, accountId: acc, toId: '', note: row.note || '', source: '', refId: '', paymentId: '', recurId: '' }, extra);
 
-  function addMonths(date,months) {
-    const d=new Date(String(date||'')+'T12:00:00');if(!Number.isFinite(d.getTime()))return '';
-    const day=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+months);d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));
-    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-  }
-
-  function apply(state,row,link,ctx) {
-    ctx=ctx||{};if(!link)return false;
-    const live=resolve(state,row,link.key||keyOf(link.kind,link.id));if(!live)return false;
-    const kind=live.kind,id=live.id,amount=Number(row.amount)||0,accountId=ctx.accountId||row.accountId||'',date=row.date||new Date().toISOString().slice(0,10);
-    if(kind==='loan') {
-      if(ctx.applyLinks===false)return false;
-      const loan=(state.loans||[]).find(function(x){return x.id===id;});if(!loan)return false;
-      const due=(Number(loan.balance)||0)*(Number(loan.rate)||0)/1200,principal=Math.min(Number(loan.balance)||0,Math.max(0,amount-due));
-      if(Number(loan.balance)-principal<=0.005)return false;
-      const paymentId=FT.Storage.uid('payment');
-      loan.balance=Math.max(0,(Number(loan.balance)||0)-principal);
-      loan.payments=loan.payments||[];loan.payments.push({id:paymentId,date:date,amount:amount,interest:due,principal:principal,accountId:accountId,txId:paymentId});
-      state.expenses.push({id:FT.Storage.uid('tx'),type:'expense',date:date,amount:amount,accountId:accountId,category:'EMI',note:row.note||loan.name,source:'emi',refId:loan.id,paymentId:paymentId,recurId:'',tags:[],receipt:'',splitId:''});
-      if(ctx.adjust!==false&&accountId&&FT.Accounts) { try { FT.Accounts.adjust(state,accountId,-amount); } catch (_) {} }
-      else if(ctx.adjust===false&&accountId&&FT.Accounts) { /* Account balance remains unchanged. */ }
-      return true;
-    }
-    if(kind==='card') {
-      if(ctx.applyLinks===false)return false;
-      const card=(state.cards||[]).find(function(x){return x.id===id;});if(!card)return false;
-      if(ctx.adjust!==false&&accountId&&FT.Accounts){try{FT.Accounts.adjust(state,accountId,-amount);}catch(_){return false;}}
-      if(ctx.applyLinks!==false){
-        card.outstanding=Math.max(0,(Number(card.outstanding)||0)-amount);
-        card.payments=card.payments||[];card.payments.push({id:FT.Storage.uid('cardpay'),date:date,amount:amount});
-      }
-      state.expenses.push({id:FT.Storage.uid('tx'),type:'transfer',toId:card.id,date:date,amount:amount,accountId:accountId,category:'Card Payment',note:row.note||card.name,source:'',refId:'',paymentId:'',recurId:'',tags:[],receipt:'',splitId:''});
-      return true;
-    }
-    if(kind==='transfer') {
-      const account=(state.accounts||[]).find(function(x){return x.id===id;});if(!account)return false;
-      if(link.convertId){
-        const leg=(state.expenses||[]).find(function(tx){return tx.id===link.convertId;});
-        if(leg){leg.type='transfer';leg.category='Transfer';leg.accountId=account.id;leg.toId=row.accountId||account.id;leg.toId=leg.type==='transfer'?leg.toId:leg.toId;leg.note=row.note||leg.note;}
-        if(ctx.adjust!==false&&row.accountId&&FT.Accounts){try{FT.Accounts.adjust(state,row.accountId,row.type==='expense'?-amount:-amount);}catch(_){return false;}}
+    switch (link.kind) {
+      case 'loan': {
+        const loan = state.loans.find((l) => l.id === link.id);
+        if (!loan || loan.balance <= 0.5 || !ctx.applyLinks) return false;
+        const before = state.expenses.length;
+        const pay = FT.Loans.payEmi(state, loan, { date: row.date, amount: row.amount, accountId: acc });
+        const tx = state.expenses[before];
+        if (tx && row.note) tx.note = row.note;          // keep the statement text so a re-import recognises it
+        if (!ctx.adjust && acc) A.adjust(state, acc, pay); // payEmi debited the account; undo that for history imports
         return true;
       }
-      const from=row.type==='expense'?accountId:id,to=row.type==='expense'?id:(accountId||id);
-      if(row.type==='expense'){state.expenses.push({id:FT.Storage.uid('tx'),type:'transfer',date:date,amount:amount,accountId:accountId||id,toId:id,category:'Transfer',note:row.note||'Account transfer',source:'',refId:'',paymentId:'',recurId:'',tags:[],receipt:'',splitId:''});}
-      else {state.expenses.push({id:FT.Storage.uid('tx'),type:'transfer',date:date,amount:amount,accountId:id,toId:accountId||id,category:'Transfer',note:row.note||'Account transfer',source:'',refId:'',paymentId:'',recurId:'',tags:[],receipt:'',splitId:''});}
-      if(ctx.adjust!==false&&FT.Accounts){
-        try{
-          if(row.type==='expense'){if(accountId)FT.Accounts.adjust(state,accountId,-amount);FT.Accounts.adjust(state,id,amount);}
-          else {if(id)FT.Accounts.adjust(state,id,-amount);if(accountId)FT.Accounts.adjust(state,accountId,amount);}
-        }catch(_){state.expenses.pop();return false;}
+      case 'card': {
+        const card = (state.cards || []).find((c) => c.id === link.id);
+        if (!card) return false;
+        state.expenses.push(base({ type: 'transfer', category: 'Card Payment', toId: card.id }));
+        moveAcc(acc, -row.amount);
+        if (ctx.applyLinks) { A.adjust(state, card.id, row.amount); card.payments.push({ date: row.date, amount: row.amount }); }
+        return true;
       }
-      return true;
-    }
-    if(kind==='sip') {
-      if(ctx.applyLinks===false)return false;
-      const holding=(state.investments||[]).find(function(x){return x.id===id;});if(!holding)return false;
-      if(ctx.applyLinks!==false){holding.invested=(Number(holding.invested)||0)+amount;holding.value=(Number(holding.value)||0)+amount;}
-      state.expenses.push({id:FT.Storage.uid('tx'),type:'expense',date:date,amount:amount,accountId:accountId,category:'SIP',note:row.note||holding.name,source:'sip',refId:id,paymentId:'',recurId:'',tags:[],receipt:'',splitId:''});
-      if(ctx.adjust!==false&&accountId&&FT.Accounts){try{FT.Accounts.adjust(state,accountId,-amount);}catch(_){return false;}}
-      if(FT.Recurring&&typeof FT.Recurring.markPosted==='function')FT.Recurring.markPosted(state,id,date);
-      return true;
-    }
-    if(kind==='insurance'||kind==='bill') {
-      if(ctx.applyLinks===false)return false;
-      if(kind==='insurance'){
-        const policy=(state.insurance||[]).find(function(x){return x.id===id;});if(!policy)return false;
-        const diff=daysBetween(policy.nextDue,date);
-        if(diff>=-45&&diff<=45){
-          if(policy.freq==='once')policy.active=false;else policy.nextDue=addMonths(policy.nextDue,policy.freq==='monthly'?1:policy.freq==='quarterly'?3:policy.freq==='halfyearly'?6:12);
+      case 'transfer': {
+        const other = state.accounts.find((a) => a.id === link.id);
+        if (!other || !acc) return false;
+        const out = row.type === 'expense';
+        const cp = link.convertId ? state.expenses.find((x) => x.id === link.convertId) : null;
+        if (cp) {                                         // the other leg is already recorded: turn it into one transfer
+          cp.type = 'transfer'; cp.category = 'Transfer';
+          cp.accountId = out ? acc : other.id; cp.toId = out ? other.id : acc;
+          moveAcc(acc, out ? -row.amount : row.amount);   // only this statement's account changes; the other leg is already in its balance
+          return true;
         }
-        state.expenses.push({id:FT.Storage.uid('tx'),type:'expense',date:date,amount:amount,accountId:accountId,category:'Insurance',note:row.note||policy.name,source:'',refId:policy.id,paymentId:'',recurId:'',tags:[],receipt:'',splitId:''});
-      }else{
-        const bill=(state.bills||[]).find(function(x){return x.id===id;});if(!bill)return false;
-        if(bill.nextDue&&daysBetween(bill.nextDue,date)>=-45&&daysBetween(bill.nextDue,date)<=45){
-          if(bill.freq==='once')bill.active=false;else bill.nextDue=addMonths(bill.nextDue,bill.freq==='weekly'?7/30:bill.freq==='quarterly'?3:bill.freq==='halfyearly'?6:bill.freq==='yearly'?12:1);
-        }
-        state.expenses.push({id:FT.Storage.uid('tx'),type:'expense',date:date,amount:amount,accountId:accountId,category:bill.category||bill.name,note:row.note||bill.name,source:'',refId:bill.id,paymentId:'',recurId:'',tags:[],receipt:'',splitId:''});
+        state.expenses.push(base({ type: 'transfer', category: 'Transfer', accountId: out ? acc : other.id, toId: out ? other.id : acc }));
+        moveAcc(out ? acc : other.id, -row.amount); moveAcc(out ? other.id : acc, row.amount);
+        return true;
       }
-      if(ctx.adjust!==false&&accountId&&FT.Accounts){try{FT.Accounts.adjust(state,accountId,-amount);}catch(_){return false;}}
-      return true;
+      case 'sip': {
+        const inv = state.investments.find((i) => i.id === link.id);
+        if (!inv) return false;
+        state.expenses.push(base({ category: 'SIP', source: 'sip', refId: inv.id }));
+        moveAcc(acc, -row.amount);
+        if (ctx.applyLinks) {
+          inv.invested = Number(inv.invested || 0) + row.amount; inv.value = Number(inv.value || 0) + row.amount;
+          if (FT.Recurring) FT.Recurring.markPosted(state, inv.id, row.date);   // the recurring rule must not post this month's SIP again
+        }
+        return true;
+      }
+      case 'insurance':
+      case 'bill': {
+        const isIns = link.kind === 'insurance';
+        const it = (isIns ? state.insurance : state.bills).find((x) => x.id === link.id);
+        if (!it) return false;
+        state.expenses.push(base({ category: isIns ? 'Insurance' : (it.category || 'Other') }));
+        moveAcc(acc, -row.amount);
+        if (ctx.applyLinks && it.nextDue) {
+          const step = STEP[it.freq];
+          if (step && it.nextDue <= addDays(row.date, 45)) it.nextDue = FT.Bills.addMonths(it.nextDue, step);   // this payment was for the pending due date
+          else if (!step && !isIns) it.active = false;
+        }
+        return true;
+      }
     }
     return false;
   }
 
-  function daysBetween(a,b) { return daysApart(a,b)*((Date.parse(String(a)+'T00:00:00')<=Date.parse(String(b)+'T00:00:00'))?1:-1); }
-
+  /**
+   * Pair the two legs of one transfer inside a batch (e.g. pasted SMS from two of your accounts):
+   * an expense in A and an income in B, same amount, ±1 day. Sets `pairKey` on the expense row and `paired` on the income row.
+   */
   function pairBatch(rows) {
-    rows=Array.isArray(rows)?rows:[];
-    const used=new Set();
-    rows.forEach(function(row,index){if(row.src==null)row.src=index;});
-    rows.forEach(function(expense){
-      if(expense.type!=='expense'||used.has(expense.src)||expense.pairKey)return;
-      for(let i=0;i<rows.length;i++){const income=rows[i];if(income.type==='income'&&used.has(income.src)===false&&Math.abs((Number(income.amount)||0)-(Number(expense.amount)||0))<=0.01&&daysApart(income.date,expense.date)<=1){
-        const pairKey='transfer:'+((income.accountId||expense.accountId||''));
-        expense.pairKey=pairKey;income.paired=pairKey;used.add(expense.src);used.add(income.src);break;
-      }}
+    rows.forEach((r) => {
+      if (r.type !== 'expense' || !r.accountId || r.pairKey) return;
+      const j = rows.find((o) => o !== r && !o.paired && o.type === 'income' && o.accountId && o.accountId !== r.accountId && sameAmt(o.amount, r.amount) && near(o.date, r.date, 1));
+      if (j) { r.pairKey = `transfer:${j.accountId}`; j.paired = true; }
     });
-    return rows;
   }
 
-  FT.Links={suggest:suggest,options:options,resolve:resolve,apply:apply,pairBatch:pairBatch,keyOf:keyOf};
-}());
+  FT.Links = { suggest, options, resolve, apply, pairBatch, keyOf };
+})();

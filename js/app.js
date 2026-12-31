@@ -1,207 +1,665 @@
+/*
+ * app.js — bootstrap, routing, shared UI helpers (formatting, modal forms,
+ * toasts), dark mode, dashboard and data-management views.
+ */
 (function () {
   'use strict';
-  const FT = window.FT = window.FT || {};
-  FT.Charts = FT.Charts || { render: function () {}, create: function () {}, update: function () {}, destroy: function () {} };
-  const groups = [
-    ['Overview', [['dashboard','Dashboard'],['trends','Trends'],['net-worth','Net Worth'],['advisor','Advisor'],['reports','Reports']]],
-    ['Money', [['bank-accounts','Bank Accounts'],['income-expenses','Income & Expenses'],['budget','Budget'],['recurring','Recurring'],['bills','Bills & Due Dates']]],
-    ['Debt', [['loans','Loans'],['credit-cards','Credit Cards'],['payoff-simulator','Payoff Simulator'],['loan-optimizer','Loan Optimizer']]],
-    ['Wealth', [['investments','Investments'],['savings-goals','Savings Goals'],['retirement','Retirement']]],
-    ['Protection & Tax', [['insurance','Insurance'],['tax-planning','Tax Planning']]],
-    ['Settings', [['data','Data']]]
-  ];
-  const views = new Map();
-  function readPreference(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
-  function writePreference(key, value) { try { localStorage.setItem(key, value); } catch (_) {} }
-  const quick = ['dashboard','bank-accounts','income-expenses','loans','budget'];
-  const overdueSnoozeKey='ft-backup-snooze-until';
-  function esc(value) { return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]); }); }
-  const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0, minimumFractionDigits: 0 });
+  const FT = (window.FT = window.FT || {});
+
+  /* ------------------------------------------------------------------ */
+  /* Shared UI helpers                                                   */
+  /* ------------------------------------------------------------------ */
+
+  const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function toast(msg, type = 'ok') {
+    const host = document.getElementById('toasts');
+    const el = document.createElement('div');
+    el.className = 'toast ' + type;
+    el.textContent = msg;
+    host.appendChild(el);
+    setTimeout(() => el.remove(), 3500);
+  }
+
+  /**
+   * Open a modal form.
+   * cfg: { title, fields:[{name,label,type,value,required,min,max,step,options,hint}], onSubmit(values) }
+   * onSubmit may throw Error(message) to show an inline error and keep the dialog open.
+   */
+  function openForm(cfg) {
+    const dlg = document.getElementById('modal');
+    dlg.style.width = ''; // the CSV importer widens the dialog; reset it
+    const fieldHtml = cfg.fields.map((f) => {
+      const id = 'f-' + f.name;
+      const val = f.value === undefined || f.value === null ? '' : f.value;
+      let input;
+      if (f.type === 'select') {
+        input = `<select id="${id}" name="${f.name}">${f.options.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(val) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+      } else {
+        input = `<input id="${id}" name="${f.name}" type="${f.type || 'text'}" value="${esc(val)}"
+          ${f.required ? 'required' : ''} ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''}
+          ${f.step !== undefined ? `step="${f.step}"` : ''} autocomplete="off">`;
+      }
+      return `<label class="field"><span>${esc(f.label)}${f.required ? ' *' : ''}</span>${input}${f.hint ? `<small>${esc(f.hint)}</small>` : ''}</label>`;
+    }).join('');
+
+    dlg.innerHTML = `<form method="dialog" novalidate>
+      <h3>${esc(cfg.title)}</h3>${fieldHtml}
+      <div class="form-error" role="alert"></div>
+      <div class="form-actions"><button type="button" class="btn" data-cancel>Cancel</button>
+      <button type="submit" class="btn primary">${esc(cfg.submitLabel || 'Save')}</button></div></form>`;
+
+    const form = dlg.querySelector('form');
+    const errBox = dlg.querySelector('.form-error');
+    dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      errBox.textContent = '';
+      const values = {};
+      try {
+        for (const f of cfg.fields) {
+          const el = form.elements[f.name];
+          let v = el.value.trim();
+          if (f.required && v === '') throw new Error(`${f.label} is required.`);
+          if (f.type === 'number') {
+            v = v === '' ? 0 : Number(v);
+            if (!Number.isFinite(v)) throw new Error(`${f.label} must be a valid number.`);
+            if (f.min !== undefined && v < f.min) throw new Error(`${f.label} must be at least ${f.min}.`);
+            if (f.max !== undefined && v > f.max) throw new Error(`${f.label} must be at most ${f.max}.`);
+          }
+          values[f.name] = v;
+        }
+        cfg.onSubmit(values);
+        dlg.close();
+      } catch (err) {
+        errBox.textContent = err.message;
+      }
+    };
+    dlg.showModal();
+    const first = form.querySelector('input,select');
+    if (first) first.focus();
+  }
+
   FT.ui = {
-    fmt: function (n) { return currency.format(Number.isFinite(Number(n)) ? Number(n) : 0); },
-    pct: function (n, digits) { const value = Number(n); return (Number.isFinite(value) ? value : 0).toFixed(Number.isInteger(digits) && digits >= 0 ? digits : 0) + '%'; },
-    esc: esc,
-    toast: function (msg, type) {
-      const host = document.getElementById('toasts'); if (!host) return;
-      const item = document.createElement('div'); item.className = 'toast ' + (type === 'error' ? 'toast-error' : 'toast-ok'); item.textContent = String(msg);
-      host.appendChild(item); window.setTimeout(function () { item.remove(); }, 3500);
-    },
-    openForm: function (config) {
-      const host = document.getElementById('dialog-host');
-      host.innerHTML = '<dialog class="form-dialog"><form class="form-body"><h2>' + esc(config.title || 'Form') + '</h2><div class="form-fields"></div><p class="form-error" role="alert"></p><div class="form-actions"><button class="button secondary" type="button" data-cancel>Cancel</button><button class="button primary" type="submit">' + esc(config.submitLabel || 'Save') + '</button></div></form></dialog>';
-      const dialog = host.querySelector('dialog'), form = dialog.querySelector('form'), fields = dialog.querySelector('.form-fields');
-      (config.fields || []).forEach(function (field, index) {
-        const id = 'form-field-' + index, label = document.createElement('label'); label.className = 'form-field'; label.htmlFor = id; label.appendChild(document.createTextNode(field.label || field.name));
-        let input;
-        if (field.type === 'select') { input = document.createElement('select'); (field.options || []).forEach(function (option) { const item = document.createElement('option'); item.value = option.value; item.textContent = option.label; input.appendChild(item); }); }
-        else { input = document.createElement('input'); input.type = ['text','number','date','month','password'].includes(field.type) ? field.type : 'text'; ['min','max','step'].forEach(function (key) { if (field[key] != null) input.setAttribute(key, field[key]); }); }
-        input.id = id; input.name = field.name || id; input.required = !!field.required; if (field.value != null) input.value = field.value; label.appendChild(input);
-        if (field.hint) { const hint = document.createElement('small'); hint.textContent = field.hint; label.appendChild(hint); }
-        fields.appendChild(label);
-      });
-      dialog.querySelector('[data-cancel]').addEventListener('click', function () { dialog.close(); });
-      dialog.addEventListener('click', function (event) { if (event.target === dialog) dialog.close(); });
-      form.addEventListener('submit', function (event) {
-        event.preventDefault(); if (!form.reportValidity()) return;
-        const values = {}; (config.fields || []).forEach(function (field, index) { const input = form.elements[field.name || 'form-field-' + index]; values[field.name || 'form-field-' + index] = input.type === 'number' ? Number(input.value) : input.value; });
-        try { config.onSubmit(values); dialog.close(); } catch (error) { dialog.querySelector('.form-error').textContent = error.message || String(error); }
-      });
-      dialog.addEventListener('close', function () { dialog.remove(); });
-      dialog.showModal(); const first = dialog.querySelector('input,select'); if (first) first.focus();
-      return dialog;
-    }
+    fmt: (n) => inr.format(Number.isFinite(n) ? n : 0),
+    pct: (n, d = 1) => (Number.isFinite(n) ? n.toFixed(d) + '%' : '—'),
+    esc, toast, openForm
   };
-  const app = FT.App = {
-    get views() { return Array.from(views.values()); },
-    register: function (view) { views.set(view.id, view); },
-    navigate: function (id) { const target = views.has(id) ? id : 'dashboard'; app._navigation = true; if (location.hash !== '#' + target) location.hash = target; app.render(); window.scrollTo(0,0); },
-    render: function () {
-      const id = (location.hash || '#dashboard').slice(1), view = views.get(id) || views.get('dashboard');
-      if (!views.has(id)) history.replaceState(null, '', '#dashboard');
-      const root = document.getElementById('view-root'), y = window.scrollY;
-      if (FT.Charts && typeof FT.Charts.destroyAll === 'function') FT.Charts.destroyAll();
-      try { view.render(root); } catch (error) { root.innerHTML = '<section class="panel error-panel"><h1>Unable to display this view</h1><p>' + esc(error.message || error) + '</p></section>'; }
-      document.querySelectorAll('[data-view-link]').forEach(function (link) { if (link.dataset.viewLink === view.id) link.setAttribute('aria-current','page'); else link.removeAttribute('aria-current'); });
-      document.title = view.label + ' · Finance Tracker';
-      if (window.matchMedia('(max-width: 900px)').matches) closeMenu();
-      if (app._navigation) window.scrollTo(0,0); else window.scrollTo(0,y);
-      app._navigation = false;
-    }
-  };
-  function renderData(root) {
-    const storage=FT.Storage, profiles=storage.profiles(), active=storage.profileId;
-    const age=storage.backupAgeDays(), ageLabel=age==null?'No backup recorded':age+' day'+(age===1?'':'s')+' ago';
-    const auto=FT.AutoBackup, lock=FT.Lock;
-    const engine=readPreference('ft-chart-engine')||(FT.Charts&&FT.Charts.getEngine?FT.Charts.getEngine():'canvas');
-    const pwaStatus=window.FT&&window.FT.PWA?window.FT.PWA.status:'Not supported';
-    const offlineLabel=pwaStatus==='active'?'Active — the app works offline':pwaStatus==='registering'?'Registering… reload once':'Not supported';
-    const tidyPlan=FT.Statements&&typeof FT.Statements.tidyPlan==='function'?FT.Statements.tidyPlan(storage.state):{count:0};
-    const tidyPanel=tidyPlan.count?'<section class="panel"><h2>Tidy categories</h2><p>Clean old loan, investment and card-payment categories.</p><button class="button secondary" id="tidy-categories">Tidy categories</button></section>':'';
-    const reminder=(storage.state.settings&&storage.state.settings.statementReminder)||{enabled:false,day:1};
-    const lastImport=storage.state.settings&&storage.state.settings.lastStatementImport?storage.state.settings.lastStatementImport:'';
-    const categoryMap=(storage.state.settings&&storage.state.settings.categoryMap)||{};
-    const categoryMapPanel='<section class="panel"><h2>Category mapping (statement import)</h2><div class="table-scroll"><table><thead><tr><th>From</th><th>To</th><th></th></tr></thead><tbody id="data-category-map">'+Object.keys(categoryMap).sort().map(function(key){return '<tr><td>'+esc(key)+'</td><td>'+esc(categoryMap[key])+'</td><td><button type="button" class="button secondary" data-category-map-remove="'+esc(key)+'">Remove</button></td></tr>';}).join('')+'</tbody></table></div><div class="button-row"><button type="button" class="button secondary" id="category-map-add">+ Add mapping</button><button type="button" class="button secondary" id="category-map-clear">Clear all</button><button type="button" class="button secondary" id="category-map-open">Open mapping window…</button></div></section>';
-    root.innerHTML='<div class="data-grid">'+
-      '<section class="panel"><h1>Profiles</h1><ul id="data-profiles">'+profiles.map(function(p){return '<li><strong>'+esc(p.name)+'</strong> <span>'+esc(p.id)+'</span> <button class="button secondary" data-profile-switch="'+esc(p.id)+'" '+(p.id===active?'disabled':'')+'>Switch</button> <button class="button secondary" data-profile-rename="'+esc(p.id)+'">Rename</button> <button class="button secondary" data-profile-delete="'+esc(p.id)+'" '+(profiles.length<=1?'disabled':'')+'>Delete</button></li>';}).join('')+'</ul><button class="button primary" id="profile-new">+ New profile</button></section>'+
-      '<section class="panel"><h2>Backup and restore</h2><p>Last backup: <strong>'+esc(ageLabel)+'</strong></p><div class="button-row"><button class="button primary" id="backup-json">Download JSON backup</button><button class="button secondary" id="backup-encrypted">Download encrypted backup</button></div><form id="restore-form"><label>Backup file <input id="restore-file" type="file" accept="application/json,.json" required></label><label>Password (encrypted files) <input id="restore-password" type="password" autocomplete="current-password"></label><label>Restore mode <select id="restore-mode"><option value="replace">Replace current profile</option><option value="merge">Merge into current profile</option></select></label><button class="button secondary" type="submit">Restore backup</button><p id="restore-error" role="alert"></p></form></section>'+
-      '<section class="panel"><h2>Automatic backup</h2><p>Status: <strong id="auto-status">'+esc(auto?auto.status:'Unavailable')+'</strong></p><div class="button-row"><button class="button secondary" id="auto-choose">Choose backup folder</button><button class="button secondary" id="auto-allow">Allow access</button><button class="button secondary" id="auto-run">Back up now</button><button class="button secondary" id="auto-disable">Turn off</button></div></section>'+
-      '<section class="panel"><h2>Statement reminder</h2><label><input type="checkbox" id="statement-reminder-enabled" '+(reminder.enabled?'checked':'')+'> Remind me every month to import my bank statement</label><label>Day of month <select id="statement-reminder-day">'+Array.from({length:28},function(_,i){const day=i+1;return'<option value="'+day+'" '+(+reminder.day===day?'selected':'')+'>'+day+'</option>';}).join('')+'</select></label><p>Last import: <strong id="statement-last-import">'+esc(lastImport||'Never')+'</strong></p></section>'+categoryMapPanel+tidyPanel+
-      '<section class="panel"><h2>Passcode lock</h2><p>A passcode is a privacy screen, not encryption.</p><div class="button-row"><button class="button secondary" id="passcode-set">'+(lock&&lock.hasPasscode()?'Change passcode':'Set passcode')+'</button><button class="button secondary" id="passcode-remove" '+(!lock||!lock.hasPasscode()?'disabled':'')+'>Remove passcode</button><label>Idle timeout <select id="data-lock-timeout"><option value="0">Never</option><option value="1">1 minute</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="30">30 minutes</option></select></label></div></section>'+
-      '<section class="panel"><h2>Storage</h2><p>Backend: <strong>'+esc(storage.backend)+'</strong></p><p>Persistent storage: <strong>'+(storage.persistent?'Available':'Unavailable; changes last for this session')+'</strong></p></section>'+
-      '<section class="panel"><h2>Charts</h2><label>Chart engine <select id="chart-engine"><option value="canvas">Built-in canvas</option><option value="chartjs">Chart.js</option></select></label><p>Chart.js is optional and must be installed locally.</p></section>'+
-      '<section class="panel"><h2>Offline mode</h2><p id="offline-status">'+esc(offlineLabel)+'</p></section>'+
-      '<section class="panel"><h2>Reset</h2><div class="button-row"><button class="button secondary" id="reset-sample">Load sample data</button><button class="button secondary" id="reset-profile">Erase this profile\'s data</button><button class="button secondary" id="erase-everything">Erase everything</button></div></section></div>';
-    const engineSelect=root.querySelector('#chart-engine');engineSelect.value=engine;engineSelect.addEventListener('change',function(){try{FT.Charts.setEngine(engineSelect.value);writePreference('ft-chart-engine',engineSelect.value);}catch(error){FT.ui.toast(error.message,'error');engineSelect.value=engine;}});
-    const timeout=root.querySelector('#data-lock-timeout');timeout.value=String(lock?lock.getIdleTimeout():5);timeout.addEventListener('change',function(){if(lock)lock.setIdleTimeout(timeout.value);});
-    const reminderEnabled=root.querySelector('#statement-reminder-enabled'),reminderDay=root.querySelector('#statement-reminder-day');
-    function saveReminder(){storage.commit(function(state){state.settings=state.settings||{};state.settings.statementReminder={enabled:reminderEnabled.checked,day:Math.max(1,Math.min(28,+reminderDay.value||1))};},{noUndo:true});}
-    reminderEnabled.addEventListener('change',saveReminder);reminderDay.addEventListener('change',saveReminder);
-    root.querySelector('#data-category-map').addEventListener('click',function(event){const button=event.target.closest('[data-category-map-remove]');if(!button)return;storage.commit(function(state){const map=state.settings.categoryMap||{};delete map[button.dataset.categoryMapRemove];state.settings.categoryMap=map;},{noUndo:true});app.render();});
-    root.querySelector('#category-map-clear').addEventListener('click',function(){storage.commit(function(state){state.settings.categoryMap={};},{noUndo:true});app.render();});
-    root.querySelector('#category-map-add').addEventListener('click',function(){FT.ui.openForm({title:'Add category mapping',fields:[{name:'from',label:'File category',type:'text',required:true},{name:'to',label:'Import as',type:'text',required:true}],onSubmit:function(v){storage.commit(function(state){state.settings.categoryMap=state.settings.categoryMap||{};state.settings.categoryMap[String(v.from).trim().toLowerCase()]=v.to.trim();},{noUndo:true});app.render();}});});
-    root.querySelector('#category-map-open').addEventListener('click',function(){if(FT.Importer&&typeof FT.Importer.openMapWindow==='function')FT.Importer.openMapWindow({cats:Object.keys(categoryMap),map:categoryMap,remember:true,onApply:function(map,remember,ruleEdits){storage.commit(function(state){if(remember)state.settings.categoryMap=Object.assign({},map);else delete state.settings.categoryMap;if(ruleEdits&&Object.keys(ruleEdits).length)state.settings.ruleEdits=Object.assign({},ruleEdits);else delete state.settings.ruleEdits;},{noUndo:true});app.render();}});});
-    root.querySelector('#profile-new').addEventListener('click',function(){FT.ui.openForm({title:'New profile',fields:[{name:'name',label:'Profile name',type:'text',required:true}],onSubmit:function(v){storage.createProfile(v.name);app.render();}});});
-    root.querySelectorAll('[data-profile-switch]').forEach(function(b){b.addEventListener('click',async function(){await storage.switchProfile(b.dataset.profileSwitch);updateProfileSelect();app.render();});});
-    root.querySelectorAll('[data-profile-rename]').forEach(function(b){b.addEventListener('click',function(){const p=profiles.find(function(x){return x.id===b.dataset.profileRename;});FT.ui.openForm({title:'Rename profile',fields:[{name:'name',label:'Profile name',type:'text',required:true}],onSubmit:function(v){storage.renameProfile(p.id,v.name);app.render();}});});});
-    root.querySelectorAll('[data-profile-delete]').forEach(function(b){b.addEventListener('click',async function(){if(window.confirm('Delete this profile and its data?')){await storage.deleteProfile(b.dataset.profileDelete);updateProfileSelect();app.render();}});});
-    root.querySelector('#backup-json').addEventListener('click',function(){const file=storage.backupFileName('.json','backup');storage.download(file,storage.backupData());storage.markBackup();app.render();});
-    root.querySelector('#backup-encrypted').addEventListener('click',function(){FT.ui.openForm({title:'Encrypted backup',fields:[{name:'password',label:'Backup password',type:'password',required:true}],onSubmit:async function(v){try{const data=await storage.backupEncrypted(v.password);storage.download(storage.backupFileName('.json','encrypted'),data);storage.markBackup();app.render();}catch(error){FT.ui.toast(error.message,'error');}}});});
-    root.querySelector('#restore-form').addEventListener('submit',async function(event){event.preventDefault();const file=root.querySelector('#restore-file').files[0],pass=root.querySelector('#restore-password').value,err=root.querySelector('#restore-error');try{await storage.restoreData(file,pass,{mode:root.querySelector('#restore-mode').value});err.textContent='';app.render();}catch(error){err.textContent=error.code==='ENCRYPTED'?'Enter the password for this encrypted backup.':error.message;}});
-    [['auto-choose','choose'],['auto-allow','allowAccess'],['auto-run','runNow'],['auto-disable','disable']].forEach(function(pair){root.querySelector('#'+pair[0]).addEventListener('click',async function(){try{await auto[pair[1]]();app.render();}catch(error){FT.ui.toast(error.message,'error');}});});
-    root.querySelector('#passcode-set').addEventListener('click',function(){lock.configure();});root.querySelector('#passcode-remove').addEventListener('click',function(){lock.configure('remove');});
-    const tidyButton=root.querySelector('#tidy-categories');if(tidyButton)tidyButton.addEventListener('click',function(){storage.commit(function(state){if(FT.Statements&&typeof FT.Statements.tidy==='function')FT.Statements.tidy(state);});app.render();});
-    root.querySelector('#reset-sample').addEventListener('click',function(){if(window.confirm('Replace this profile with sample data?'))storage.resetToSample();});root.querySelector('#reset-profile').addEventListener('click',function(){if(window.confirm('Erase all data in this profile?'))storage.clearAll();});root.querySelector('#erase-everything').addEventListener('click',async function(){if(window.confirm('Erase all Finance Tracker data? This cannot be undone.')){await storage.eraseEverything();window.location.reload();}});
-  }
-  app.register({id:'data',label:'Data',render:renderData});
-  function updateProfileSelect(){const select=document.getElementById('profile-select');if(!select)return;const profiles=FT.Storage.profiles();select.innerHTML=profiles.map(function(p){return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>';}).join('');select.value=FT.Storage.profileId;select.hidden=profiles.length<2;}
-  function checkBackupReminder(){const host=document.getElementById('banner-area');if(!host)return;let age=FT.Storage.backupAgeDays();if(age==null){const seen=Date.parse(FT.Storage.firstSeen());age=Number.isFinite(seen)?Math.floor(Math.max(0,Date.now()-seen)/86400000):0;}const until=Number(readPreference(overdueSnoozeKey)||0);if(age<30||Date.now()<until){host.innerHTML='';return;}host.innerHTML='<section class="panel backup-reminder" role="status"><strong>It has been '+age+' days since your last backup.</strong> <button class="button primary" id="reminder-backup">Back up</button> <button class="button secondary" id="reminder-snooze">Remind me later</button></section>';host.querySelector('#reminder-backup').addEventListener('click',function(){FT.Storage.download(FT.Storage.backupFileName('.json','backup'),FT.Storage.backupData());FT.Storage.markBackup();checkBackupReminder();});host.querySelector('#reminder-snooze').addEventListener('click',function(){writePreference(overdueSnoozeKey,String(Date.now()+7*86400000));host.innerHTML='';});}
+
+  /* ------------------------------------------------------------------ */
+  /* Dashboard                                                           */
+  /* ------------------------------------------------------------------ */
+
   function renderDashboard(root) {
-    const state = FT.Storage.state || {}, month = new Date().toISOString().slice(0, 7), budget = FT.Budget && FT.Budget.summary ? FT.Budget.summary(state, month) : { salary: Number(state.salary) || 0, spent: 0, planned: 0, surplus: 0, sip: 0 },
-      net = FT.NetWorth && FT.NetWorth.compute ? FT.NetWorth.compute(state) : { assets: 0, liabilities: 0, netWorth: 0, byType: {} },
-      loans = state.loans || [], cards = state.cards || [], accounts = state.accounts || [], goals = state.goals || [],
-      totalDebt = loans.reduce(function (sum, item) { return sum + (Number(item.balance) || 0); }, 0) + cards.reduce(function (sum, item) { return sum + (Number(item.outstanding) || 0); }, 0),
-      loanTotals = FT.Loans && FT.Loans.totals ? FT.Loans.totals(loans) : { emis: loans.reduce(function (sum, item) { return sum + (Number(item.emi) || 0); }, 0), debtFreePct: 0 },
-      bankTotal = accounts.reduce(function (sum, item) { return sum + (Number(item.balance) || 0); }, 0),
-      score = FT.Advisor && FT.Advisor.score ? FT.Advisor.score(state) : { overall: null, label: 'Not enough data' },
-      alerts = FT.Budget && FT.Budget.alerts ? FT.Budget.alerts(state, month) : [],
-      today = new Date().toISOString().slice(0, 10), dueEnd = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-      due = FT.Bills && FT.Bills.upcoming ? FT.Bills.upcoming(state, 14).filter(function (item) { return item.kind !== 'auto' && !item.overdue && item.date >= today && item.date <= dueEnd; }).slice(0, 5) : [],
-      spendPct = budget.planned > 0 ? Math.max(0, Math.min(100, budget.spent / budget.planned * 100)) : 0;
-    function fmt(value) { return FT.ui.fmt(value); }
-    function metric(title, value, extra) { return '<article class="card dashboard-metric"><span>' + esc(title) + '</span><strong>' + value + '</strong>' + (extra || '') + '</article>'; }
-    const goalHtml = goals.slice(0, 4).map(function (goal) { const progress = FT.Goals && FT.Goals.progress ? FT.Goals.progress(goal) : { percentage: goal.target ? Math.min(100, goal.saved / goal.target * 100) : 0 }; const width = Math.max(0, Math.min(100, Number(progress.percentage) || 0)); return '<li><span>' + esc((goal.icon || '🎯') + ' ' + (goal.name || 'Savings goal')) + '</span><strong>' + fmt(goal.saved) + ' / ' + fmt(goal.target) + '</strong><div class="progress" role="progressbar" aria-label="' + esc((goal.name || 'Savings goal') + ' progress') + '" aria-valuenow="' + Math.round(width) + '" aria-valuemin="0" aria-valuemax="100"><span style="width:' + width + '%"></span></div></li>'; }).join('');
-    const alertHtml = alerts.map(function (item, index) { const dest = item.type === 'bill' ? 'bills' : item.type === 'card' ? 'credit-cards' : 'budget'; return '<li class="alert-row"><span>' + esc(item.message || 'Review your finances') + '</span><button type="button" class="button secondary" data-dashboard-go="' + esc(dest) + '" aria-label="View alert ' + (index + 1) + '">View</button></li>'; }).join('');
-    const dueHtml = due.map(function (item) { return '<li><span>' + esc((item.icon || '📅') + ' ' + item.name) + '</span><time datetime="' + esc(item.date) + '">' + esc(item.date) + '</time><strong>' + fmt(item.amount) + '</strong></li>'; }).join('');
-    const recent = (state.expenses || []).slice().sort(function (a, b) { return String(b.date || '').localeCompare(String(a.date || '')); }).slice(0, 8);
-    const recentHtml = recent.map(function (item) { const transfer = item.type === 'transfer' || item.category === 'Transfer'; const from = FT.Accounts && FT.Accounts.targetName ? FT.Accounts.targetName(state, item.accountId) : ''; const to = transfer && FT.Accounts && FT.Accounts.targetName ? FT.Accounts.targetName(state, item.toId) : ''; const title = transfer ? 'Transfer: ' + (from || 'Account') + ' → ' + (to || 'Account') : (item.category || item.type || 'Transaction') + (item.note ? ' · ' + item.note : ''); return '<li><span><strong>' + esc(title) + '</strong>' + (transfer ? '' : '<small class="dashboard-account">' + esc(from || 'No account') + '</small>') + '<time datetime="' + esc(item.date || '') + '">' + esc(item.date || '') + '</time></span><span>' + fmt(item.amount) + '</span></li>'; }).join('');
-    root.innerHTML = '<section class="dashboard-view"><header class="dashboard-heading"><h1>Dashboard</h1><p>Your current money overview</p></header>' +
-      '<div class="card-grid dashboard-cards">' +
-      metric('Spent this month', fmt(budget.spent), '<small>of ' + fmt(budget.planned) + ' planned</small><div class="progress" role="progressbar" aria-label="Monthly budget used" aria-valuenow="' + Math.round(spendPct) + '" aria-valuemin="0" aria-valuemax="100"><span style="width:' + spendPct + '%"></span></div>') +
-      metric('Financial health', score.overall == null ? esc(score.label) : Math.round(score.overall) + ' · ' + esc(score.label), '<a href="#advisor" data-view-link="advisor">View Advisor</a>') +
-      metric('Monthly salary', fmt(budget.salary)) + metric('Bank balance', fmt(bankTotal)) +
-      metric('Total debt', fmt(totalDebt), '<small>Monthly EMIs: ' + fmt(loanTotals.emis) + '</small>') + metric('Net worth', fmt(net.netWorth)) +
-      metric('Total assets', fmt(net.assets)) + metric('Total liabilities', fmt(net.liabilities)) + metric('Monthly surplus', fmt(budget.surplus)) + metric('Monthly SIP', fmt(budget.sip)) +
-      metric('Debt-free progress', FT.ui.pct(loanTotals.debtFreePct, 1), '<div class="progress" role="progressbar" aria-label="Debt repaid" aria-valuenow="' + Math.round(loanTotals.debtFreePct) + '" aria-valuemin="0" aria-valuemax="100"><span style="width:' + Math.max(0, Math.min(100, loanTotals.debtFreePct)) + '%"></span></div>') + '</div>' +
-      '<div class="dashboard-columns"><section class="panel"><h2>Alerts</h2><ul class="dashboard-list" id="dashboard-alerts">' + (alertHtml || '<li>No alerts right now.</li>') + '</ul></section>' +
-      '<section class="panel"><h2>Savings goals</h2><ul class="dashboard-list dashboard-goals" id="dashboard-goals">' + (goalHtml || '<li>No savings goals yet.</li>') + '</ul><a href="#savings-goals" data-view-link="savings-goals">All goals</a></section>' +
-      '<section class="panel"><h2>Coming up · next 14 days</h2><ul class="dashboard-list" id="dashboard-due">' + (dueHtml || '<li>Nothing due in the next 14 days.</li>') + '</ul><a href="#bills" data-view-link="bills">All bills and due dates</a></section>' +
-      '<section class="panel"><h2>Recent transactions</h2><ul class="dashboard-list dashboard-transactions" id="dashboard-recent">' + (recentHtml || '<li>No transactions recorded yet.</li>') + '</ul><a href="#income-expenses" data-view-link="income-expenses">All transactions</a></section></div>' +
-      '<div class="dashboard-chart-grid"><section class="panel"><h2>Debt Breakdown</h2><canvas id="dashboard-debt-chart" data-height="240" aria-label="Debt breakdown chart"></canvas></section><section class="panel"><h2>Asset Allocation</h2><canvas id="dashboard-assets-chart" data-height="240" aria-label="Asset allocation chart"></canvas></section><section class="panel"><h2>Monthly Cash Flow</h2><canvas id="dashboard-cashflow-chart" data-height="260" aria-label="Monthly cash flow chart"></canvas></section><section class="panel"><h2>Net Worth Growth</h2><canvas id="dashboard-networth-chart" data-height="260" aria-label="Net worth growth chart"></canvas></section><section class="panel dashboard-payoff"><h2>Loan Payoff Timeline</h2><canvas id="dashboard-payoff-chart" data-height="260" aria-label="Loan payoff timeline"></canvas></section></div></section>';
-    root.querySelectorAll('[data-dashboard-go]').forEach(function (button) { button.addEventListener('click', function () { app.navigate(button.dataset.dashboardGo); }); });
-    const chart = FT.Charts || {};
-    if (chart.debtBreakdown) { const rows = loans.map(function (x) { return { name: x.name || 'Loan', amount: Number(x.balance) || 0 }; }).concat(cards.map(function (x) { return { name: x.name || 'Card', amount: Number(x.outstanding) || 0 }; })); chart.debtBreakdown(root.querySelector('#dashboard-debt-chart'), rows.map(function (x) { return x.name; }), rows.map(function (x) { return x.amount; })); }
-    if (chart.assetAllocation) { const allocation = net.byType || {}; const labels = Object.keys(allocation); chart.assetAllocation(root.querySelector('#dashboard-assets-chart'), labels, labels.map(function (x) { return allocation[x]; })); }
-    if (chart.cashFlow) { const labels = [], income = [], spending = []; const cursor = new Date(); cursor.setDate(1); cursor.setMonth(cursor.getMonth() - 5); for (let i = 0; i < 6; i++) { const key = cursor.getFullYear() + '-' + String(cursor.getMonth() + 1).padStart(2, '0'); labels.push(cursor.toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })); const tx = (state.expenses || []).filter(function (x) { return (x.date || '').slice(0, 7) === key; }); income.push(tx.filter(function (x) { return x.type === 'income'; }).reduce(function (sum, x) { return sum + (Number(x.amount) || 0); }, 0) || (tx.some(function (x) { return x.type === 'income'; }) ? 0 : Number(state.salary) || 0)); spending.push(tx.filter(function (x) { return x.type === 'expense' && x.source !== 'emi' && x.source !== 'sip' && x.category !== 'Credit card payment'; }).reduce(function (sum, x) { return sum + (Number(x.amount) || 0); }, 0)); cursor.setMonth(cursor.getMonth() + 1); } chart.cashFlow(root.querySelector('#dashboard-cashflow-chart'), labels, [{ name: 'Income', values: income }, { name: 'Spending', values: spending }]); }
-    if (chart.netWorthGrowth) { const snapshots = (state.snapshots || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); }).slice(-12); chart.netWorthGrowth(root.querySelector('#dashboard-networth-chart'), snapshots.map(function (x) { return FT.NetWorth && FT.NetWorth.monthName ? FT.NetWorth.monthName(x.date) : x.date; }), snapshots.map(function (x) { return Number(x.netWorth) || 0; })); }
-    if (chart.payoffTimeline) { const simulation = FT.Loans && FT.Loans.simulate ? FT.Loans.simulate(loans) : { loans: [] }; chart.payoffTimeline(root.querySelector('#dashboard-payoff-chart'), (simulation.loans || []).map(function (item, index) { return { name: loans[index] && loans[index].name || item.label || 'Loan', start: 0, end: Number(item.paidMonth) || Number(item.months) || simulation.months || 0 }; })); }
+    const { fmt, pct, esc } = FT.ui;
+    const st = FT.Storage.state;
+    const t = FT.Loans.totals(st.loans);
+    const nw = FT.NetWorth.compute(st);
+    const b = FT.Budget.summary(st);
+    const sim = FT.Loans.simulate(st.loans);
+
+    // This month's spending vs budget, alerts, recent transactions
+    const now = new Date();
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const ms = FT.Expenses.summary(st, monthKey);
+    const alerts = FT.Budget.alerts(st);
+    const health = FT.Advisor.score(st);
+    const coming = FT.Bills.upcoming(st, 14).filter((i) => i.kind !== 'auto').slice(0, 5);
+    const recent = st.expenses.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
+    const accName = (id) => FT.Accounts.targetName(st, id);
+
+    const card = (label, value, cls = '', sub = '') =>
+      `<div class="card"><div class="label">${label}</div><div class="value ${cls}">${value}</div>${sub ? `<div class="muted small">${sub}</div>` : ''}</div>`;
+
+    const alertsHtml = alerts.length ? `<div class="panel alerts" style="margin-bottom:1rem">
+        <h3>⚠ Alerts (${alerts.length})</h3>
+        ${alerts.map((a) => `<div class="alert-row ${a.level}"><span>${esc(a.text)}</span>
+          <button class="btn sm" data-view-link="${a.view}">View</button></div>`).join('')}</div>` : '';
+
+    const recentRows = recent.map((x) => {
+      const tr = x.type === 'transfer';
+      return `<tr><td>${esc(x.date)}</td>
+        <td>${tr ? '⇄ Transfer' : `${esc(FT.Expenses.iconFor(st, x.category))} ${esc(x.category)}`}<div class="muted small">${esc(x.note)}</div></td>
+        <td class="muted small">${esc(accName(x.accountId))}${tr ? ' → ' + esc(accName(x.toId)) : ''}</td>
+        <td class="num ${tr ? 'muted' : x.type === 'income' ? 'pos' : 'neg'}">${tr ? '' : x.type === 'income' ? '+' : '−'}${fmt(x.amount)}</td></tr>`;
+    }).join('');
+
+    const goalsHtml = st.goals.length ? `<div class="panel" style="margin-bottom:1rem">
+        <div class="view-head"><h3>Savings Goals</h3><button class="btn sm" data-view-link="goals">View all</button></div>
+        ${st.goals.slice(0, 4).map((g) => { const p = FT.Goals.progress(g);
+          return `<div style="margin-bottom:.7rem"><div class="between"><span>${esc(g.icon)} ${esc(g.name)}</span><span class="muted small">${fmt(g.saved)} of ${fmt(g.target)} · ${pct(p.pct, 0)}</span></div>
+          <div class="bar mini"><span style="width:${p.pct.toFixed(1)}%"></span></div></div>`; }).join('')}</div>` : '';
+
+    root.innerHTML = `
+      <div class="view-head"><h2>Dashboard</h2></div>
+      ${alertsHtml}
+      <div class="cards">
+        ${card('Spent This Month', fmt(ms.spent), ms.spent > ms.budget && ms.budget > 0 ? 'neg' : '',
+          `of ${fmt(ms.budget)} budget · ${pct(ms.usedPct, 0)}<div class="bar mini"><span style="width:${Math.min(100, ms.usedPct).toFixed(1)}%;${ms.usedPct > 100 ? 'background:var(--neg)' : ''}"></span></div>`)}
+        ${card('Financial Health', health.overall === null ? '—' : health.overall + ' / 100', health.overall === null ? '' : health.overall >= 80 ? 'pos' : health.overall >= 60 ? '' : 'neg', `${esc(health.label)} · <a href="#advisor">see advice</a>`)}
+        ${card('Monthly Salary', fmt(st.salary))}
+        ${card('Total Balance', fmt(FT.Accounts.total(st)), '', `${st.accounts.length} bank account${st.accounts.length === 1 ? '' : 's'}`)}
+        ${card('Total Debt',fmt(t.debt), 'neg', `EMIs ${fmt(t.emi)}/mo`)}
+        ${card('Net Worth', fmt(nw.netWorth), nw.netWorth >= 0 ? 'pos' : 'neg')}
+        ${card('Total Assets', fmt(nw.totalAssets), 'pos')}
+        ${card('Total Liabilities', fmt(nw.totalLiabilities), 'neg')}
+        ${card('Monthly Surplus', fmt(b.surplus), b.surplus >= 0 ? 'pos' : 'neg')}
+        ${card('Monthly SIP Investment', fmt(b.sip))}
+        ${card('Debt Free %', pct(t.debtFreePct), '', `<div class="bar mini"><span style="width:${t.debtFreePct.toFixed(1)}%"></span></div>`)}
+      </div>
+      <div class="panel" style="margin-bottom:1rem">
+        <div class="view-head"><h3>Recent Transactions</h3><button class="btn sm" data-view-link="expenses">View all</button></div>
+        <div class="table-wrap"><table><tbody>${recentRows || '<tr><td class="empty">No transactions yet — add one in Income & Expenses.</td></tr>'}</tbody></table></div></div>
+      ${coming.length ? `<div class="panel" style="margin-bottom:1rem"><div class="view-head"><h3>Coming up</h3><button class="btn sm" data-view-link="bills">All bills</button></div>
+        <div class="table-wrap"><table><tbody>${coming.map((i) => `<tr><td style="width:5.5rem">${esc(i.date.slice(8))}/${esc(i.date.slice(5, 7))}<div class="muted small">${i.days < 0 ? `${-i.days}d overdue` : i.days === 0 ? 'today' : `in ${i.days}d`}</div></td>
+          <td>${i.icon} ${esc(i.title)}</td><td class="num ${i.days < 0 ? 'neg' : ''}">${i.amount ? fmt(i.amount) : ''}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+      ${goalsHtml}
+      <div class="grid-2">
+        <div class="panel"><h3>Debt Breakdown</h3><div class="chart-box"><canvas id="c-debt" data-height="260"></canvas></div></div>
+        <div class="panel"><h3>Asset Allocation</h3><div class="chart-box"><canvas id="c-assets" data-height="260"></canvas></div></div>
+        <div class="panel"><h3>Monthly Cash Flow</h3><div class="chart-box"><canvas id="c-cash" data-height="260"></canvas></div></div>
+        <div class="panel"><h3>Net Worth Growth</h3><div class="chart-box"><canvas id="c-nw" data-height="260"></canvas></div></div>
+        <div class="panel"><h3>Loan Payoff Timeline</h3><div class="chart-box"><canvas id="c-gantt" data-height="200"></canvas></div></div>
+      </div>`;
+
+    const q = (id) => root.querySelector(id);
+    FT.Charts.debtBreakdown(q('#c-debt'), st.loans);
+    FT.Charts.assetAllocation(q('#c-assets'), nw.assets);
+    FT.Charts.cashFlow(q('#c-cash'), b);
+    FT.Charts.netWorthGrowth(q('#c-nw'), st.snapshots);
+    FT.Charts.payoffTimeline(q('#c-gantt'), sim.loans);
+    root.onclick = (e) => { const l = e.target.closest('[data-view-link]'); if (l) navigate(l.dataset.viewLink); };
+    root.onchange = null;
   }
-  groups.forEach(function (group) { group[1].forEach(function (entry) { if (!views.has(entry[0])) app.register({ id: entry[0], label: entry[1], render: function (root) { root.innerHTML = '<section class="panel placeholder"><p class="eyebrow">' + esc(entry[1]) + '</p><h1>' + esc(entry[1]) + '</h1><p>Coming in a later part</p></section>'; } }); }); });
-  app.register({ id: 'dashboard', label: 'Dashboard', render: renderDashboard });
-  function link(id, label) { return '<a href="#' + esc(id) + '" data-view-link="' + esc(id) + '">' + esc(label) + '</a>'; }
-  function buildNavigation() {
-    const known = new Set();
-    document.getElementById('side-menu').innerHTML = groups.map(function (group) { group[1].forEach(function (entry) { known.add(entry[0]); }); return '<section class="menu-group"><h2>' + esc(group[0]) + '</h2>' + group[1].map(function (entry) { return link(entry[0], entry[1]); }).join(''); }).join('');
-    const more = Array.from(views.values()).filter(function (view) { return !known.has(view.id); });
-    if (more.length) document.getElementById('side-menu').insertAdjacentHTML('beforeend','<section class="menu-group"><h2>More</h2>' + more.map(function (view) { return link(view.id, view.label); }).join('') + '</section>');
-    document.getElementById('quick-tabs').innerHTML = quick.map(function (id) { const view = views.get(id); return '<a href="#' + id + '" data-view-link="' + id + '">' + esc(view.label) + '</a>'; }).join('');
+
+  /* ------------------------------------------------------------------ */
+  /* Data management                                                     */
+  /* ------------------------------------------------------------------ */
+
+  /** Refresh everything that depends on the active profile. */
+  function afterProfileChange() {
+    if (FT.Recurring) FT.Recurring.syncSips(FT.Storage.state);
+    FT.NetWorth.upsertSnapshot(FT.Storage.state);
+    FT.Storage.saveData();
+    FT.Budget.runHikes();
+    FT.Recurring.run();
+    render();
   }
-  const menu = document.getElementById('side-menu'), body = document.body;
-  function isMobile() { return window.matchMedia('(max-width: 900px)').matches; }
-  function setMenu(open) { body.classList.toggle('menu-open', open); body.classList.toggle('menu-collapsed', !open && !isMobile()); document.getElementById('menu-toggle').setAttribute('aria-expanded', String(open)); document.getElementById('menu-toggle').setAttribute('aria-label', open ? 'Close menu' : 'Open menu'); }
-  function closeMenu() { setMenu(false); }
-  function initMenu() { const collapsed = readPreference('ft-menu-collapsed') === 'true'; setMenu(!isMobile() && !collapsed); }
-  document.getElementById('menu-toggle').addEventListener('click', function () { const open = isMobile() ? body.classList.contains('menu-open') : !body.classList.contains('menu-collapsed'); setMenu(!open); if (!isMobile()) writePreference('ft-menu-collapsed', String(open)); });
-  document.getElementById('menu-backdrop').addEventListener('click', closeMenu);
-  menu.addEventListener('click', function (event) { if (event.target.closest('a')) closeMenu(); });
-  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeMenu(); });
-  document.getElementById('theme-toggle').addEventListener('click', function () { const next = FT.Storage.getTheme() === 'dark' ? 'light' : 'dark'; FT.Storage.setTheme(next); applyTheme(); app.render(); });
-  document.getElementById('profile-select').addEventListener('change',async function(event){try{await FT.Storage.switchProfile(event.target.value);app.render();}catch(error){FT.ui.toast(error.message,'error');updateProfileSelect();}});
-  function applyTheme() { const theme = FT.Storage.getTheme(); document.documentElement.dataset.theme = theme; document.getElementById('theme-toggle').setAttribute('aria-label', 'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme'); }
-  function updateHistoryButtons() { document.getElementById('undo-button').disabled = !FT.Storage.canUndo(); document.getElementById('redo-button').disabled = !FT.Storage.canRedo(); }
-  document.getElementById('undo-button').addEventListener('click', function () { FT.Storage.undo(); });
-  document.getElementById('redo-button').addEventListener('click', function () { FT.Storage.redo(); });
-  document.addEventListener('keydown', function (event) {
-    const target = event.target, typing = target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-    if (typing || document.querySelector('dialog[open]')) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); if (event.shiftKey) FT.Storage.redo(); else FT.Storage.undo(); }
-    else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); FT.Storage.redo(); }
-  });
-  let resizeTimer; window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(function () { initMenu(); app.render(); }, 120); });
-  window.addEventListener('hashchange', function () { app._navigation = true; app.render(); });
-  FT.Storage.subscribe(function () { updateHistoryButtons(); updateProfileSelect(); checkBackupReminder(); app.render(); });
-  let installPrompt = null;
-  function setPwaStatus(value) { window.FT.PWA.status=value; const status=document.getElementById('offline-status'); if(status)status.textContent=value==='active'?'Active — the app works offline':value==='registering'?'Registering… reload once':'Not supported'; }
-  window.FT.PWA={status:'Not supported',ready:null};
-  window.addEventListener('beforeinstallprompt', function (event) { event.preventDefault(); installPrompt = event; document.getElementById('install-button').hidden = false; });
-  document.getElementById('install-button').addEventListener('click', async function () { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; this.hidden = true; });
-  window.addEventListener('appinstalled', function () { installPrompt=null; document.getElementById('install-button').hidden=true; FT.ui.toast('Finance Tracker installed.','ok'); });
-  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
-    setPwaStatus('registering');
-    window.FT.PWA.ready=navigator.serviceWorker.register('./sw.js').then(function (registration) {
-      if (navigator.serviceWorker.controller) setPwaStatus('active');
-      navigator.serviceWorker.ready.then(function () { setPwaStatus('active'); });
-      return registration;
-    }).catch(function () { setPwaStatus('not-supported'); });
-  } else setPwaStatus('not-supported');
-  buildNavigation(); applyTheme(); initMenu(); updateHistoryButtons(); updateProfileSelect(); checkBackupReminder(); app.render();
-}());
+
+  function renderProfileSelect() {
+    const sel = document.getElementById('profile-select');
+    if (!sel) return;
+    const p = FT.Storage.profiles();
+    sel.hidden = false;
+    sel.innerHTML = p.list.map((x) => `<option value="${esc(x.id)}" ${x.id === p.active ? 'selected' : ''}>👤 ${esc(x.name)}</option>`).join('')
+      + '<option value="__new">＋ New profile…</option>';
+  }
+
+  function newProfileForm() {
+    openForm({
+      title: 'New profile', submitLabel: 'Create',
+      fields: [{ name: 'name', label: 'Profile name (e.g. Work, Business)', type: 'text', required: true }],
+      onSubmit(v) {
+        if (!v.name.trim()) throw new Error('Name is required.');
+        FT.Storage.createProfile(v.name).then(() => { afterProfileChange(); toast('Profile created — it starts empty'); }).catch((e) => toast(e.message, 'error'));
+      }
+    });
+  }
+
+  /** Backup reminder banner (30+ days since the last backup). */
+  function renderBanner() {
+    const el = document.getElementById('banner');
+    if (!el) return;
+    const S = FT.Storage;
+    const days = S.backupAgeDays();
+    let snooze = 0;
+    try { snooze = Number(localStorage.getItem('financeTracker.backupSnooze') || 0); } catch (e) { /* ignore */ }
+    if (days >= 30 && Date.now() > snooze) {
+      el.innerHTML = `<div class="banner"><span>💾 ${S.lastBackup() ? `It has been ${days} days since your last backup.` : `You have not backed up yet (in use for ${days} days).`}
+        Your data is stored only in this browser — a backup protects you if it is cleared.</span>
+        <span class="btn-row"><button class="btn sm primary" data-bn="backup">Back up now</button><button class="btn sm" data-bn="snooze">Remind me in 7 days</button></span></div>`;
+    } else el.innerHTML = '';
+  }
+
+  /** Restore flow: read the file, ask for a password if it is encrypted, then choose replace or merge. */
+  async function startRestore(file) {
+    const S = FT.Storage;
+    let text;
+    try { text = await S.readFileText(file); } catch (err) { return toast(err.message, 'error'); }
+
+    const chooseMode = (obj) => openForm({
+      title: 'Restore backup', submitLabel: 'Restore',
+      fields: [{ name: 'mode', label: 'How should it be restored?', type: 'select', value: 'merge', options: [
+        { value: 'merge', label: 'Merge — add what is missing, keep what I already have' },
+        { value: 'replace', label: 'Replace everything in this profile with the backup' }] }],
+      onSubmit(v) {
+        const added = S.applyBackup(obj, v.mode);
+        if (!added) return toast('Backup restored — you can undo this with ↶ Undo');
+        const parts = Object.entries(added).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`);
+        toast(parts.length ? 'Merged: ' + parts.join(', ') : 'Nothing new to merge — you already have everything in that backup.');
+      }
+    });
+    const askPassword = () => openForm({
+      title: 'Encrypted backup', submitLabel: 'Unlock',
+      fields: [{ name: 'pw', label: 'Backup password', type: 'password', required: true }],
+      onSubmit(v) { S.parseBackupText(text, v.pw).then(chooseMode).catch((err) => toast(err.message, 'error')); }
+    });
+    try { chooseMode(await S.parseBackupText(text)); }
+    catch (err) { if (err.code === 'ENCRYPTED') askPassword(); else toast(err.message, 'error'); }
+  }
+
+  function renderData(root) {
+    const S = FT.Storage, L = FT.Lock;
+    const engine = FT.Charts.engine;
+    const swState = location.protocol === 'file:'
+      ? 'Not available when opened from a file. Serve the folder over http://localhost (or host it) to enable offline mode and installation.'
+      : !('serviceWorker' in navigator) ? 'Not supported by this browser.'
+      : navigator.serviceWorker.controller ? '✅ Active — the app works offline.' : 'Registering… reload the page once to finish.';
+    const prof = S.profiles();
+    const lastB = S.lastBackup();
+    const locked = L.isEnabled();
+    const catMap = (S.state.settings || {}).categoryMap || {};
+    const catMapKeys = Object.keys(catMap).sort();
+    const tidy = FT.Statements ? FT.Statements.tidyPlan(S.state) : { entries: [], budget: [], names: [] };
+    const stmtRemRaw =(S.state.settings || {}).statementReminder || {};
+    const stmtRem = { enabled: !!stmtRemRaw.enabled, day: Math.min(28, Math.max(1, Math.round(Number(stmtRemRaw.day)) || 1)) };
+
+    root.innerHTML = `
+      <div class="view-head"><h2>Data & Settings</h2></div>
+      <div class="panel"><h3>Profiles</h3>
+        <div class="table-wrap"><table><tbody>
+          ${prof.list.map((x) => `<tr><td>👤 <strong>${esc(x.name)}</strong> ${x.id === prof.active ? '<span class="tag saving">active</span>' : ''}</td>
+            <td class="actions">${x.id === prof.active ? '' : `<button class="btn sm" data-action="switch-profile" data-id="${esc(x.id)}">Switch</button>`}
+            <button class="btn sm" data-action="rename-profile" data-id="${esc(x.id)}">Rename</button>
+            ${prof.list.length > 1 ? `<button class="btn sm danger" data-action="delete-profile" data-id="${esc(x.id)}">Delete</button>` : ''}</td></tr>`).join('')}
+        </tbody></table></div>
+        <button class="btn" data-action="new-profile" style="margin-top:.6rem">+ New profile</button>
+        <p class="muted small">Each profile has completely separate accounts, loans, expenses and settings (for example personal and work). You can also switch from the drop-down at the top.</p></div>
+
+      <div class="panel"><h3>Backup</h3>
+        <p>${lastB ? `Last backup: <strong>${esc(lastB.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }))}</strong> (${S.backupAgeDays()} day${S.backupAgeDays() === 1 ? '' : 's'} ago).` : 'You have not made a backup yet.'}
+          A backup covers the <strong>active profile</strong> only. You get a reminder after 30 days.
+          An <strong>encrypted backup</strong> (AES-256, protected by a password you choose) is safe to keep in cloud storage; ${S.hasCrypto() ? 'if you lose the password it cannot be opened.' : '<span class="neg">it needs this page to be served over https:// or http://localhost.</span>'}
+          When restoring you can <strong>replace</strong> everything or <strong>merge</strong> a backup into what you have; a restore can be undone with ↶ Undo.</p>
+        <div class="btn-row">
+          <button class="btn primary" data-action="backup">⬇ Backup (JSON)</button>
+          <button class="btn" data-action="backup-enc" ${S.hasCrypto() ? '' : 'disabled title="Needs https:// or http://localhost"'}>🔐 Encrypted backup</button>
+          <button class="btn" data-action="restore">⬆ Restore…</button>
+          <input type="file" id="restore-file" accept="application/json,.json" hidden>
+        </div></div>
+
+      ${tidy.names.length ? `<div class="panel"><h3>Tidy categories</h3>
+        <p>Found ${tidy.entries.length} transaction${tidy.entries.length === 1 ? '' : 's'}${tidy.budget.length ? ` and ${tidy.budget.length} empty budget line${tidy.budget.length === 1 ? '' : 's'}` : ''} filed under loan / investment names (${tidy.names.slice(0, 6).map((n) => `“${esc(n)}”`).join(', ')}${tidy.names.length > 6 ? '…' : ''}).
+          Loan payments and SIPs are tracked by their own features, so they belong under the <strong>EMI</strong> and <strong>SIP</strong> categories, not in the budget.</p>
+        <button class="btn" data-action="tidy-cats">Move them to EMI / SIP and remove the empty budget lines</button>
+        <p class="muted small">Budget lines that have an amount are kept. You can undo this with ↶ Undo.</p></div>` : ''}
+      <div class="panel"><h3>Statement reminder</h3>
+        <label class="check"><input type="checkbox" id="stmt-rem" ${stmtRem.enabled ? 'checked' : ''}> Remind me every month to import my bank statement</label>
+        <label class="field" style="max-width:260px"><span>Remind me on day of the month</span>
+          <select id="stmt-day" ${stmtRem.enabled ? '' : 'disabled'}>${Array.from({ length: 28 }, (_, i) => i + 1).map((d) => `<option value="${d}" ${d === stmtRem.day ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+        <p class="muted small">Nothing syncs with your bank automatically, so this adds a monthly item to Bills &amp; Due Dates (and the dashboard) until you import a statement. ${(S.state.settings || {}).lastStatementImport ? `Last statement imported: <strong>${esc(S.state.settings.lastStatementImport)}</strong>.` : ''}</p></div>
+
+      <div class="panel"><div class="view-head"><h3>Category mapping (statement import)</h3>
+          <div class="btn-row"><button class="btn sm primary" data-action="map-open" title="Edit your mappings and read the built-in rules">Open mapping window…</button>
+            ${catMapKeys.length ? '<button class="btn sm danger" data-action="map-clear">Clear all</button>' : ''}</div></div>
+        <p class="muted small">When you import a statement, a category in your file (for example “Hospital | Report”) can become one of your own categories (for example “Health”). Mappings you save while importing, or add in the mapping window, are applied automatically next time and win over the automatic rules. The window also lists the built-in rules. Loan and SIP names are converted to EMI and SIP on their own.</p>
+        ${catMapKeys.length ? `<div class="table-wrap"><table><thead><tr><th>Category in file</th><th>Becomes</th><th></th></tr></thead><tbody>
+          ${catMapKeys.map((k) => `<tr><td>${esc(k)}</td><td>${esc(catMap[k])}</td><td class="actions"><button class="btn sm danger" data-action="map-del" data-key="${esc(k)}">Remove</button></td></tr>`).join('')}</tbody></table></div>`
+          : '<p class="muted">No saved mappings yet.</p>'}</div>
+
+      <div class="panel" id="auto-backup-panel"><h3>Automatic backup</h3><p class="muted">Checking…</p></div>
+
+      <div class="panel"><h3>Passcode lock</h3>
+        ${locked ? `<p>🔒 A passcode is set. The app locks when opened and after
+            <select id="lock-idle" style="width:auto;display:inline-block">${[[0, 'never'], [1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes']]
+              .map(([m, l]) => `<option value="${m}" ${L.idleMinutes() === m ? 'selected' : ''}>${l}</option>`).join('')}</select> without activity.</p>
+          <div class="btn-row"><button class="btn" data-action="lock-now">🔒 Lock now</button>
+            <button class="btn" data-action="change-pass">Change passcode</button><button class="btn danger" data-action="remove-pass">Remove passcode</button></div>`
+        : `<p>Ask for a passcode when the app opens.</p><button class="btn primary" data-action="set-pass">Set a passcode</button>`}
+        <p class="muted small">This is a privacy screen, <strong>not encryption</strong>: your data stays readable to anyone who can open this browser's developer tools, and backup files are plain JSON.
+          A forgotten passcode cannot be recovered — the only way back in is erasing all data.</p></div>
+
+      <div class="panel"><h3>Storage</h3>
+        <p>Your data is saved in this browser using <strong>${esc(S.backend)}</strong>${S.backend === 'IndexedDB'
+          ? (S.persistent === true ? ' (protected from automatic cleanup).' : S.persistent === false ? ' (the browser may clear it under storage pressure — keep backups).' : '.') : '.'}
+          Nothing is sent anywhere.</p></div>
+      <div class="panel"><h3>Charts</h3>
+        <label class="field" style="max-width:320px"><span>Chart engine</span>
+          <select id="chart-engine">
+            <option value="canvas" ${engine === 'canvas' ? 'selected' : ''}>Built-in canvas (default)</option>
+            <option value="chartjs" ${engine === 'chartjs' ? 'selected' : ''} ${window.Chart ? '' : 'disabled'}>Chart.js ${window.Chart ? '(' + esc(window.Chart.version || '4.x') + ')' : '(library file missing)'}</option>
+          </select></label></div>
+      <div class="panel"><h3>Offline mode</h3><p>${swState}</p></div>
+      <div class="panel"><h3>Reset (active profile)</h3>
+        <div class="btn-row">
+          <button class="btn" data-action="sample">Load sample data</button>
+          <button class="btn danger" data-action="clear">Erase this profile's data</button>
+        </div></div>`;
+
+    // Automatic backup panel (status is asynchronous)
+    const paintAutoBackup = () => {
+      const AB = FT.AutoBackup, box = root.querySelector('#auto-backup-panel');
+      if (!AB || !box) return;
+      AB.status().then((s) => {
+        if (!root.contains(box)) return; // view changed meanwhile
+        const when = s.last ? s.last.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never';
+        let body;
+        if (!s.supported) {
+          body = `<p class="muted">Your browser cannot save to a folder automatically (works in Chrome and Edge, on https:// or http://localhost). Manual backups above still work.</p>`;
+        } else if (!s.enabled) {
+          body = `<p>Save a backup to a folder you choose (for example a synced OneDrive/Dropbox folder) a few minutes after you make changes. One file per day, the newest ${AB.KEEP} are kept. Files are plain JSON, so choose a private folder.</p>
+            <button class="btn primary" data-action="ab-choose">Choose backup folder…</button>`;
+        } else {
+          body = `<p>Backing up to <strong>${esc(s.folder)}</strong>. Last automatic backup: <strong>${esc(when)}</strong>.</p>
+            ${s.permission !== 'granted' ? '<p class="alert">⚠ The browser needs you to allow folder access again after a restart. Automatic backups are paused until you do.</p>' : ''}
+            ${s.error ? `<p class="neg small">${esc(s.error)}</p>` : ''}
+            <div class="btn-row">${s.permission !== 'granted' ? '<button class="btn primary" data-action="ab-grant">Allow access</button>' : '<button class="btn" data-action="ab-now">Back up now</button>'}
+              <button class="btn" data-action="ab-choose">Change folder…</button><button class="btn danger" data-action="ab-off">Turn off</button></div>`;
+        }
+        box.innerHTML = `<h3>Automatic backup</h3>${body}`;
+      }).catch(() => {});
+    };
+    paintAutoBackup();
+    const abDo = (p, okMsg) => p.then((r) => { if (r !== false && okMsg) toast(okMsg); }).catch((err) => toast(err.message, 'error')).then(paintAutoBackup);
+
+    const passFields = (cur, confirmNew) => [].concat(
+      cur ? [{ name: 'cur', label: 'Current passcode', type: 'password', required: true }] : [],
+      confirmNew ? [{ name: 'pass', label: 'New passcode (at least 4 characters)', type: 'password', required: true },
+        { name: 'again', label: 'Repeat new passcode', type: 'password', required: true }] : []);
+    const checkNew = (v) => {
+      if (v.pass.length < 4) throw new Error('Use at least 4 characters.');
+      if (v.pass !== v.again) throw new Error('The two passcodes do not match.');
+    };
+    const checkCur = (v) => { if (!L.verify(v.cur)) throw new Error('Current passcode is wrong.'); };
+
+    root.onclick = (e) => {
+      const b = e.target.closest('[data-action]');
+      if (!b) return;
+      const id = b.dataset.id;
+      switch (b.dataset.action) {
+        case 'backup': S.backupData(); toast('Backup downloaded'); return render();
+        case 'backup-enc':
+          return openForm({
+            title: 'Encrypted backup', submitLabel: 'Create backup',
+            fields: [{ name: 'pw', label: 'Password', type: 'password', required: true, hint: 'At least 6 characters. There is no way to recover a forgotten password.' },
+              { name: 'again', label: 'Repeat password', type: 'password', required: true }],
+            onSubmit(v) {
+              if (v.pw.length < 6) throw new Error('Use at least 6 characters.');
+              if (v.pw !== v.again) throw new Error('The two passwords do not match.');
+              S.backupEncrypted(v.pw).then(() => { toast('Encrypted backup downloaded'); render(); }).catch((err) => toast(err.message, 'error'));
+            }
+          });
+        case 'restore': return root.querySelector('#restore-file').click();
+        case 'map-open':
+          return FT.Importer.openMapWindow({
+            cats: [], map: (S.state.settings || {}).categoryMap || {},
+            onApply: (map) => { S.commit((s) => { s.settings = Object.assign({}, s.settings, { categoryMap: map }); }, { noUndo: true }); toast('Category mappings saved'); }
+          });
+        case 'map-add':
+          return openForm({
+            title: 'Add category mapping', submitLabel: 'Save',
+            fields: [{ name: 'from', label: 'Category name in the file', type: 'text', required: true },
+              { name: 'to', label: 'Import it as', type: 'text', required: true, hint: 'One of your categories, or EMI, SIP, Card Payment, Transfer, Other, Salary, Interest, Refund…' }],
+            onSubmit(v) {
+              const from = v.from.trim().toLowerCase(), to = v.to.trim();
+              if (!from || !to) throw new Error('Both names are required.');
+              S.commit((s) => { s.settings = Object.assign({}, s.settings, { categoryMap: Object.assign({}, (s.settings || {}).categoryMap, { [from]: to }) }); }, { noUndo: true });
+            }
+          });
+        case 'map-del':
+          return S.commit((s) => { const m = Object.assign({}, (s.settings || {}).categoryMap); delete m[b.dataset.key]; s.settings = Object.assign({}, s.settings, { categoryMap: m }); }, { noUndo: true });
+        case 'map-clear':
+          if (confirm('Remove every saved category mapping?')) S.commit((s) => { s.settings = Object.assign({}, s.settings, { categoryMap: {} }); }, { noUndo: true });
+          return;
+        case 'tidy-cats': {
+          let r = null;
+          S.commit((s) => { r = FT.Statements.tidy(s); });
+          return toast(`Moved ${r.entries} transaction${r.entries === 1 ? '' : 's'} and removed ${r.budget} empty budget line${r.budget === 1 ? '' : 's'}`);
+        }
+        case 'ab-choose': return abDo(FT.AutoBackup.choose(), 'Automatic backup is on');
+        case 'ab-grant': return abDo(FT.AutoBackup.allowAccess(), 'Access allowed — backup saved');
+        case 'ab-now': return abDo(FT.AutoBackup.runNow().then((n) => { if (!n) throw new Error('Backup could not be written — see the message in this panel.'); return n; }), 'Backup saved');
+        case 'ab-off': return abDo(FT.AutoBackup.disable(), 'Automatic backup turned off');
+        case 'sample':
+          if (confirm('Replace all data in this profile with the sample data?')) { S.resetToSample(); toast('Sample data loaded'); }
+          return;
+        case 'clear':
+          if (confirm("Erase ALL data in this profile? Consider taking a backup first.")) { S.clearAll(); toast('Data erased'); }
+          return;
+        case 'new-profile': return newProfileForm();
+        case 'switch-profile': return S.switchProfile(id).then(afterProfileChange).catch((err) => toast(err.message, 'error'));
+        case 'rename-profile': {
+          const cur = prof.list.find((x) => x.id === id);
+          return openForm({ title: 'Rename profile', fields: [{ name: 'name', label: 'Name', type: 'text', required: true, value: cur.name }],
+            onSubmit(v) { S.renameProfile(id, v.name); } });
+        }
+        case 'delete-profile': {
+          const cur = prof.list.find((x) => x.id === id);
+          if (confirm(`Delete the profile "${cur.name}" and ALL its data? This cannot be undone.`)) {
+            S.deleteProfile(id).then(afterProfileChange).catch((err) => toast(err.message, 'error'));
+          }
+          return;
+        }
+        case 'set-pass':
+          return openForm({ title: 'Set passcode', fields: passFields(false, true), submitLabel: 'Set passcode',
+            onSubmit(v) { checkNew(v); L.setPasscode(v.pass); toast('Passcode set'); render(); } });
+        case 'change-pass':
+          return openForm({ title: 'Change passcode', fields: passFields(true, true), submitLabel: 'Change',
+            onSubmit(v) { checkCur(v); checkNew(v); L.setPasscode(v.pass); toast('Passcode changed'); render(); } });
+        case 'remove-pass':
+          return openForm({ title: 'Remove passcode', fields: passFields(true, false), submitLabel: 'Remove',
+            onSubmit(v) { checkCur(v); L.remove(); toast('Passcode removed'); render(); } });
+        case 'lock-now': return L.lock();
+      }
+    };
+    root.onchange = (e) => {
+      if (e.target.id === 'stmt-rem' || e.target.id === 'stmt-day') {
+        const on = root.querySelector('#stmt-rem').checked, day = Number(root.querySelector('#stmt-day').value) || 1;
+        return S.commit((s) => { s.settings = Object.assign({}, s.settings, { statementReminder: { enabled: on, day } }); }, { noUndo: true });
+      }
+      if (e.target.id === 'chart-engine') { FT.Charts.setEngine(e.target.value); return render(); }
+      if (e.target.id === 'lock-idle') { L.setIdleMinutes(Number(e.target.value)); return toast('Auto-lock updated'); }
+      if (e.target.id !== 'restore-file') return;
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (file) startRestore(file);
+    };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Router / boot                                                       */
+  /* ------------------------------------------------------------------ */
+
+  const VIEWS = [
+    { id: 'dashboard', label: 'Dashboard', render: renderDashboard },
+    { id: 'accounts', label: 'Bank Accounts', render: (r) => FT.Accounts.render(r) },
+    { id: 'cards', label: 'Credit Cards', render: (r) => FT.Cards.render(r) },
+    { id: 'loans', label: 'Loans', render: (r) => FT.Loans.render(r) },
+    { id: 'simulator', label: 'Payoff Simulator', render: (r) => FT.Simulator.render(r) },
+    { id: 'optimizer', label: 'Loan Optimizer', render: (r) => FT.Optimizer.render(r) },
+    { id: 'budget', label: 'Budget', render: (r) => FT.Budget.render(r) },
+    { id: 'expenses', label: 'Income & Expenses', render: (r) => FT.Expenses.render(r) },
+    { id: 'bills', label: 'Bills & Due Dates', render: (r) => FT.Bills.render(r) },
+    { id: 'insurance', label: 'Insurance', render: (r) => FT.Insurance.render(r) },
+    { id: 'recurring', label: 'Recurring', render: (r) => FT.Recurring.render(r) },
+    { id: 'goals', label: 'Savings Goals', render: (r) => FT.Goals.render(r) },
+    { id: 'investments', label: 'Investments', render: (r) => FT.Investments.render(r) },
+    { id: 'retirement', label: 'Retirement', render: (r) => FT.Retirement.render(r) },
+    { id: 'networth', label: 'Net Worth', render: (r) => FT.NetWorth.render(r) },
+    { id: 'trends', label: 'Trends', render: (r) => FT.Trends.render(r) },
+    { id: 'tax', label: 'Tax Planning', render: (r) => FT.Tax.render(r) },
+    { id: 'advisor', label: 'Advisor', render: (r) => FT.Advisor.render(r) },
+    { id: 'reports', label: 'Reports', render: (r) => FT.Reports.render(r) },
+    { id: 'data', label: 'Data', render: renderData }
+  ];
+
+  // Side menu: every view, grouped by category. Any view missing here is added under "More".
+  const MENU = [
+    { title: 'Overview', ids: ['dashboard', 'trends', 'networth', 'advisor', 'reports'] },
+    { title: 'Money', ids: ['accounts', 'expenses', 'budget', 'recurring', 'bills'] },
+    { title: 'Debt', ids: ['loans', 'cards', 'simulator', 'optimizer'] },
+    { title: 'Wealth', ids: ['investments', 'goals', 'retirement'] },
+    { title: 'Protection & Tax', ids: ['insurance', 'tax'] },
+    { title: 'Settings', ids: ['data'] }
+  ];
+  // Quick tabs along the top: just the screens used most.
+  const TOP_TABS = ['dashboard', 'accounts', 'expenses', 'loans', 'budget'];
+  const MENU_KEY = 'financeTracker.menuClosed';
+  const isNarrow = () => window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
+
+  function buildNav() {
+    const byId = (id) => VIEWS.find((v) => v.id === id);
+    const btn = (v) => `<button type="button" data-view="${v.id}">${esc(v.label)}</button>`;
+    document.getElementById('nav').innerHTML = TOP_TABS.map(byId).filter(Boolean).map(btn).join('');
+    const listed = new Set(MENU.flatMap((g) => g.ids));
+    const groups = MENU.concat([{ title: 'More', ids: VIEWS.filter((v) => !listed.has(v.id)).map((v) => v.id) }]);
+    document.getElementById('sidebar').innerHTML = groups.map((g) => {
+      const items = g.ids.map(byId).filter(Boolean);
+      return items.length ? `<h4>${esc(g.title)}</h4>${items.map(btn).join('')}` : '';
+    }).join('');
+  }
+
+  function setMenu(open) {
+    document.body.classList.toggle('menu-closed', !open);
+    document.getElementById('menu-btn').setAttribute('aria-expanded', String(open));
+    document.getElementById('sidebar-backdrop').hidden = !open || !isNarrow();
+    if (!isNarrow()) { try { localStorage.setItem(MENU_KEY, open ? '0' : '1'); } catch (e) { /* ignore */ } }
+  }
+
+  let currentView = 'dashboard';
+
+  function render() {
+    const view = VIEWS.find((v) => v.id === currentView) || VIEWS[0];
+    const root = document.getElementById('view');
+    document.querySelectorAll('#nav button, #sidebar button').forEach((b) => {
+      const on = b.dataset.view === view.id;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    const scroll = window.scrollY;
+    FT.Charts.destroyAll(); // release Chart.js instances bound to the old canvases
+    root.oninput = null;
+    try {
+      view.render(root);
+    } catch (err) {
+      console.error(err);
+      root.innerHTML = `<div class="panel"><p class="alert">Something went wrong rendering this page: ${esc(err.message)}</p></div>`;
+    }
+    window.scrollTo(0, scroll);
+    renderProfileSelect();
+    renderBanner();
+    const u = document.getElementById('undo-btn'), r = document.getElementById('redo-btn');
+    if (u) u.disabled = !FT.Storage.canUndo();
+    if (r) r.disabled = !FT.Storage.canRedo();
+  }
+
+  function navigate(id) {
+    if (!VIEWS.some((v) => v.id === id)) id = 'dashboard';
+    currentView = id;
+    if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
+    render();
+    window.scrollTo(0, 0);
+  }
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const btn = document.getElementById('theme-toggle');
+    if (btn) btn.textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
+  }
+
+  /** Offline support: register the service worker (http/https only) and wire the install button. */
+  function setupPWA() {
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service worker registration failed:', e));
+    }
+    const btn = document.getElementById('install-btn');
+    let deferred = null;
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; btn.hidden = false; });
+    btn.addEventListener('click', async () => {
+      if (!deferred) return;
+      deferred.prompt();
+      await deferred.userChoice;
+      deferred = null; btn.hidden = true;
+    });
+    window.addEventListener('appinstalled', () => { btn.hidden = true; toast('App installed'); });
+  }
+
+  async function init() {
+    // Theme: stored preference, else OS preference.
+    const saved = FT.Storage.getTheme();
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    applyTheme(saved || (prefersDark ? 'dark' : 'light'));
+    document.getElementById('theme-toggle').addEventListener('click', () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      FT.Storage.setTheme(next);
+      applyTheme(next);
+      render(); // charts read theme colours
+    });
+
+    setupPWA();
+    FT.Lock.updateButton();
+    await FT.Lock.gate();         // passcode prompt (resolves at once when no passcode is set)
+    await FT.Storage.loadData(); // IndexedDB is asynchronous
+    if (FT.Recurring) FT.Recurring.syncSips(FT.Storage.state);
+    FT.NetWorth.upsertSnapshot(FT.Storage.state);
+    FT.Storage.saveData();
+    FT.Storage.subscribe(render);
+
+    buildNav();
+    const onNav = (e) => {
+      const b = e.target.closest('button[data-view]');
+      if (!b) return;
+      navigate(b.dataset.view);
+      if (isNarrow()) setMenu(false); // the overlay menu closes after choosing
+    };
+    document.getElementById('nav').addEventListener('click', onNav);
+    document.getElementById('sidebar').addEventListener('click', onNav);
+    document.getElementById('sidebar-backdrop').addEventListener('click', () => setMenu(false));
+    document.getElementById('menu-btn').addEventListener('click', () => setMenu(document.body.classList.contains('menu-closed')));
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isNarrow() && !document.body.classList.contains('menu-closed') && !document.getElementById('modal').open) setMenu(false); });
+    // Desktop remembers whether you collapsed the menu; phones start with it closed.
+    let closedPref = false; try { closedPref = localStorage.getItem(MENU_KEY) === '1'; } catch (e) { /* ignore */ }
+    setMenu(!isNarrow() && !closedPref);
+    window.addEventListener('hashchange', () => navigate(location.hash.slice(1)));
+
+    let timer;
+    window.addEventListener('resize', () => { clearTimeout(timer); timer = setTimeout(render, 150); });
+
+    // Header: lock button, profile switcher; backup banner actions
+    document.getElementById('lock-btn').addEventListener('click', () => FT.Lock.lock());
+    const doUndo = () => { if (FT.Storage.undo()) toast('Undid the last change'); };
+    const doRedo = () => { if (FT.Storage.redo()) toast('Redid the change'); };
+    document.getElementById('undo-btn').addEventListener('click', doUndo);
+    document.getElementById('redo-btn').addEventListener('click', doRedo);
+    document.addEventListener('keydown', (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const t = e.target, typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+      if (typing || document.getElementById('modal').open || document.body.classList.contains('is-locked')) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); doUndo(); }
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); doRedo(); }
+    });
+    document.getElementById('profile-select').addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (v === '__new') { renderProfileSelect(); newProfileForm(); return; }
+      FT.Storage.switchProfile(v).then(afterProfileChange).catch((err) => toast(err.message, 'error'));
+    });
+    document.getElementById('banner').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-bn]');
+      if (!b) return;
+      if (b.dataset.bn === 'backup') { FT.Storage.backupData(); toast('Backup downloaded'); }
+      else { try { localStorage.setItem('financeTracker.backupSnooze', String(Date.now() + 7 * 86400000)); } catch (err) { /* ignore */ } }
+      renderBanner();
+    });
+
+    const runDue = () => { FT.Budget.runHikes(); FT.Loans.runRateChanges(); FT.Recurring.run(); FT.Bills.maybeNotify(FT.Storage.state); }; // planned salary / rate changes, recurring postings, notifications
+    runDue();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) runDue(); });
+
+    navigate(location.hash.slice(1) || 'dashboard');
+  }
+
+  FT.App = { render, navigate };
+  document.addEventListener('DOMContentLoaded', init);
+})();

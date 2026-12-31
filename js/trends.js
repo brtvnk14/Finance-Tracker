@@ -1,74 +1,188 @@
-(function () {
-  'use strict';
-  const FT = window.FT = window.FT || {};
-  function monthNumber(date) { const m = /^(\d{4})-(\d{2})/.exec(String(date || '')); return m ? Number(m[1]) * 12 + Number(m[2]) - 1 : NaN; }
-  function historicalPace(snapshots) {
-    const list = (snapshots || []).filter(function (item) { return item && Number.isFinite(Number(item.debt)) && Number.isFinite(monthNumber(item.date)); }).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
-    if (list.length < 2) return null;
-    const months = monthNumber(list[list.length - 1].date) - monthNumber(list[0].date);
-    if (months <= 0) return null;
-    const first = Number(list[0].debt), last = Number(list[list.length - 1].debt), perMonth = (first - last) / months;
-    return { perMonth: perMonth, monthsLeft: perMonth > 0 ? Math.ceil(Math.max(0, last) / perMonth) : null, months: months };
+/*
+ * trends.js — net worth and debt trends from the monthly snapshots, plus
+ * projected debt-free dates (on current EMIs, with extra payments, and at your
+ * historical pace).
+ */
+(function() {
+'use strict';
+const FT = (window.FT = window.FT || {});
+
+let extra = null;  // extra monthly payment for the projection; null = half the
+                   // monthly surplus
+
+const monthsBetween = (a, b) =>
+    (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 +
+    (Number(b.slice(5, 7)) - Number(a.slice(5, 7)));
+
+/**
+ * Pace of debt reduction from the snapshots: { perMonth, monthsLeft } (null
+ * when there is no downward trend).
+ */
+function historicalPace(snaps) {
+  if (snaps.length < 2) return null;
+  const first = snaps[0], last = snaps[snaps.length - 1];
+  const months = monthsBetween(first.date, last.date);
+  if (months <= 0) return null;
+  const perMonth = (first.debt - last.debt) / months;
+  if (!(perMonth > 0) || !(last.debt > 0))
+    return {perMonth, monthsLeft: last.debt > 0 ? null : 0, months};
+  return {perMonth, monthsLeft: Math.ceil(last.debt / perMonth), months};
+}
+
+/** Everything the view needs. */
+function compute(state, extraCash) {
+  const snaps = state.snapshots;
+  const surplus = FT.Budget.summary(state).surplus;
+  const extraUsed = extraCash === null ?
+      Math.max(0, Math.floor((Math.max(0, surplus) * 0.5) / 500) * 500) :
+      extraCash;
+  const loans = state.loans;
+  const base = FT.Simulator.run(loans, {rollover: false});
+  const plan = FT.Simulator.run(loans, {rollover: true, extra: extraUsed});
+  const pace = historicalPace(snaps);
+  const first = snaps[0], last = snaps[snaps.length - 1];
+  return {
+    snaps,
+    surplus,
+    extraUsed,
+    base,
+    plan,
+    pace,
+    debtChange: first && last ? last.debt - first.debt : null,
+    netWorthChange: first && last ? last.netWorth - first.netWorth : null,
+    spanMonths: first && last ? monthsBetween(first.date, last.date) : 0
+  };
+}
+
+const label = (months, cleared) =>
+    (cleared ? FT.Loans.monthLabel(months) : 'Never');
+
+function render(root) {
+  const {fmt, esc} = FT.ui;
+  const st = FT.Storage.state;
+  const c = compute(st, extra);
+  const L = FT.Loans;
+  const hasHist = c.snaps.length >= 2;
+  const hasDebt = st.loans.some((l) => l.balance > 0.5);
+
+  // Projection series, thinned so long horizons stay readable
+  const horizon = Math.min(
+      600,
+      Math.max(
+          c.plan.cleared ? c.plan.months : 0,
+          c.base.cleared ? c.base.months : 0, 12));
+  const stride = Math.max(1, Math.ceil(horizon / 60));
+  const idx = [];
+  for (let i = 0; i <= horizon; i += stride) idx.push(i);
+  if (idx[idx.length - 1] !== horizon) idx.push(horizon);
+  const at = (arr, i) => (i < arr.length ? arr[i] : arr[arr.length - 1] || 0);
+
+  root.innerHTML = `
+      <div class="view-head"><h2>Trends</h2></div>
+      <div class="cards small-cards">
+        <div class="card"><div class="label">Debt now</div><div class="value neg">${
+      fmt(c.snaps.length ? c.snaps[c.snaps.length - 1].debt : 0)}</div>
+          <div class="muted small">${
+      c.debtChange === null || !hasHist ?
+          'needs two monthly snapshots' :
+          `${
+              c.debtChange <= 0 ? '▼ ' + fmt(-c.debtChange) + ' lower' :
+                                  '▲ ' + fmt(c.debtChange) + ' higher'} than ${
+              esc(FT.NetWorth.monthName(c.snaps[0].date))}`}</div></div>
+        <div class="card"><div class="label">Net worth change</div><div class="value ${
+      c.netWorthChange >= 0 ? 'pos' : 'neg'}">${
+      c.netWorthChange === null || !hasHist ?
+          '—' :
+          (c.netWorthChange >= 0 ? '+' : '') + fmt(c.netWorthChange)}</div>
+          <div class="muted small">${
+      hasHist ? `over ${c.spanMonths} month${c.spanMonths === 1 ? '' : 's'}` :
+                ''}</div></div>
+        <div class="card"><div class="label">Debt-free · EMIs only</div><div class="value">${
+      hasDebt ? esc(label(c.base.months, c.base.cleared)) :
+                '🎉 Done'}</div><div class="muted small">${
+      hasDebt && c.base.cleared ? c.base.months + ' months' : ''}</div></div>
+        <div class="card"><div class="label">Debt-free · with ${
+      fmt(c.extraUsed)}/mo extra</div><div class="value pos">${
+      hasDebt ? esc(label(c.plan.months, c.plan.cleared)) : '🎉 Done'}</div>
+          <div class="muted small">${
+      hasDebt && c.plan.cleared && c.base.cleared ?
+          c.base.months - c.plan.months + ' months sooner' :
+          ''}</div></div>
+        <div class="card"><div class="label">Debt-free · at your past pace</div><div class="value">${
+  !c.pace                        ? '—' :
+      c.pace.monthsLeft === null ? 'Not falling' :
+      c.pace.monthsLeft === 0    ? '🎉 Done' :
+                                   esc(L.monthLabel(c.pace.monthsLeft))}</div>
+          <div class="muted small">${
+      c.pace &&
+      c.pace.perMonth >
+      0 ? `debt fell ${fmt(c.pace.perMonth)}/month on average` :
+          c.pace ? 'debt has not been falling' : ''}</div></div>
+      </div>
+      <div class="panel"><h3>History — assets, debt and net worth</h3>
+        ${
+      hasHist ?
+      '<div class="chart-box"><canvas id="c-tr-hist" data-height="280"></canvas></div>' :
+      '<p class="empty">History builds up automatically, one point per month. Add past months on the Net Worth tab to see a trend sooner.</p>'}</div>
+      ${
+      hasDebt ?
+      `<div class="panel"><h3>Projected debt</h3>
+        <div class="form-inline"><label class="field"><span>Extra payment every month (₹)</span>
+          <input type="number" id="tr-extra" min="0" step="500" value="${
+          c.extraUsed}"></label></div>
+        <p class="muted small">Default is half your monthly surplus (${
+          fmt(Math.max(
+              0,
+              c.surplus))}). The extra cash goes to the highest-rate loan first; freed-up EMIs roll forward.
+          Open the Payoff Simulator for a one-time lump sum or the snowball method.</p>
+        <div class="chart-box"><canvas id="c-tr-proj" data-height="280"></canvas></div></div>` :
+      ''}`;
+
+  if (hasHist) {
+    FT.Charts.multiLine(
+        root.querySelector('#c-tr-hist'),
+        c.snaps.map((s) => FT.NetWorth.monthName(s.date)), [
+          {
+            name: 'Assets',
+            values: c.snaps.map((s) => s.assets),
+            color: '#22c55e'
+          },
+          {name: 'Debt', values: c.snaps.map((s) => s.debt), color: '#ef4444'},
+          {
+            name: 'Net worth',
+            values: c.snaps.map((s) => s.netWorth),
+            color: '#4f7cff'
+          }
+        ]);
   }
-  function compute(state, extra) {
-    state = state || {};
-    const loans = state.loans || [], debtNow = (loans.concat(state.cards || [])).reduce(function (sum, item) { return sum + Math.max(0, Number(item.balance == null ? item.outstanding : item.balance) || 0); }, 0);
-    let surplus = 0;
-    try { surplus = Number(FT.Budget.summary(state).surplus) || 0; } catch (_) {}
-    const defaultExtra = Math.max(0, Math.floor((surplus / 2) / 500) * 500), chosenExtra = extra == null ? defaultExtra : Math.max(0, Number(extra) || 0);
-    const base = FT.Simulator.run(loans, { rollover: false, extra: 0, strategy: 'avalanche' });
-    const planned = FT.Simulator.run(loans, { rollover: true, extra: chosenExtra, strategy: 'avalanche' });
-    const pace = historicalPace(state.snapshots || []), first = (state.snapshots || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })[0];
-    let netWorth = null;
-    try { netWorth = FT.NetWorth.compute(state).netWorth; } catch (_) {}
-    return {
-      base: base, planned: planned, plan: planned, extra: chosenExtra, defaultExtra: defaultExtra,
-      debtNow: debtNow, debtChange: first ? debtNow - Number(first.debt || 0) : null,
-      netWorth: netWorth, netWorthChange: first && netWorth != null ? netWorth - Number(first.netWorth || 0) : null,
-      historicalPace: pace, paceMonthsLeft: pace && pace.perMonth > 0 ? Math.ceil(debtNow / pace.perMonth) : null,
-      debtFreeOnEmis: base.cleared ? FT.Loans.monthLabel(base.months) : null,
-      debtFreeWithExtra: planned.cleared ? FT.Loans.monthLabel(planned.months) : null
-    };
+  if (hasDebt) {
+    FT.Charts.multiLine(
+        root.querySelector('#c-tr-proj'),
+        idx.map((i) => (i === 0 ? 'Now' : L.monthLabel(i))), [
+          {
+            name: 'EMIs only',
+            values: idx.map((i) => at(c.base.series, i)),
+            color: '#64748b'
+          },
+          {
+            name: 'With extra',
+            values: idx.map((i) => at(c.plan.series, i)),
+            color: '#22c55e'
+          }
+        ]);
   }
-  function projectedChart(base, planned, maxPoints) {
-    const limit = Math.max(2, Math.floor(maxPoints || 60)), a = base.series || [0], b = planned.series || [0], length = Math.max(a.length, b.length), count = Math.min(limit, length), indices = [];
-    for (let i = 0; i < count; i++) indices.push(count === 1 ? 0 : Math.round(i * (length - 1) / (count - 1)));
-    return { labels: indices.map(function (index) { return index ? String(index) : 'Now'; }), base: indices.map(function (index) { return a[Math.min(index, a.length - 1)] || 0; }), planned: indices.map(function (index) { return b[Math.min(index, b.length - 1)] || 0; }) };
-  }
-  function monthAt(months) {
-    if (months == null) return 'Not projected';
-    const date = new Date(); date.setDate(1); date.setMonth(date.getMonth() + Math.max(0, months));
-    return date.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
-  }
-  function render(root) {
-    const state = FT.Storage.state, initial = compute(state);
-    root.innerHTML = '<section class="panel"><h1>Trends</h1><p>Compare your debt history with payoff projections based on current loan EMIs.</p>' +
-      '<div class="card-grid"><article class="card">Debt now <strong id="trend-debt"></strong><small id="trend-debt-change"></small></article><article class="card">Net-worth change <strong id="trend-net-change"></strong></article><article class="card">Debt-free on EMIs only <strong id="trend-base-date"></strong></article><article class="card">Debt-free with extra <strong id="trend-plan-date"></strong></article><article class="card">At your past pace <strong id="trend-pace-date"></strong></article></div>' +
-      '<label>Extra monthly payment <input id="trend-extra" type="number" min="0" step="500" value="' + initial.extra + '"></label>' +
-      '<h2>History: assets, debt and net worth</h2><canvas id="trend-history-chart" data-height="280" aria-label="Historical assets, liabilities and net worth"></canvas>' +
-      '<h2>Projected debt</h2><canvas id="trend-debt-chart" data-height="280" aria-label="Projected loan debt with EMIs and chosen extra payment"></canvas></section>';
-    const history = (state.snapshots || []).slice().sort(function (a, b) { return a.date.localeCompare(b.date); });
-    FT.Charts.multiLine(root.querySelector('#trend-history-chart'), history.map(function (item) { return FT.NetWorth.monthName(item.date); }), [
-      { name: 'Assets', values: history.map(function (item) { return item.assets; }) },
-      { name: 'Debt', values: history.map(function (item) { return item.debt; }) },
-      { name: 'Net worth', values: history.map(function (item) { return item.netWorth; }) }
-    ]);
-    const extraInput = root.querySelector('#trend-extra');
-    function draw() {
-      const data = compute(state, extraInput.value);
-      root.querySelector('#trend-debt').textContent = FT.ui.fmt(data.debtNow);
-      root.querySelector('#trend-debt-change').textContent = data.debtChange == null ? 'No earlier snapshot' : 'Change since first snapshot: ' + FT.ui.fmt(data.debtChange);
-      root.querySelector('#trend-net-change').textContent = data.netWorthChange == null ? 'No earlier snapshot' : FT.ui.fmt(data.netWorthChange);
-      root.querySelector('#trend-base-date').textContent = data.debtFreeOnEmis || 'Not projected';
-      root.querySelector('#trend-plan-date').textContent = data.debtFreeWithExtra || 'Not projected';
-      root.querySelector('#trend-pace-date').textContent = data.paceMonthsLeft == null ? 'No falling debt pace yet' : monthAt(data.paceMonthsLeft);
-      const chart = projectedChart(data.base, data.planned, 60);
-      FT.Charts.multiLine(root.querySelector('#trend-debt-chart'), chart.labels, [
-        { name: 'EMIs only', values: chart.base }, { name: 'With extra', values: chart.planned }
-      ]);
-    }
-    extraInput.addEventListener('input', draw); draw();
-  }
-  FT.Trends = { historicalPace: historicalPace, compute: compute, projectedChart: projectedChart, render: render };
-  FT.App.register({ id: 'trends', label: 'Trends', render: render });
-}());
+  root.onclick = null;
+  root.onchange = (e) => {
+    if (e.target.id !== 'tr-extra') return;
+    const v = Number(e.target.value);
+    extra = Number.isFinite(v) && v >= 0 ? v : 0;
+    FT.App.render();
+  };
+}
+
+FT.Trends = {
+  historicalPace,
+  compute,
+  render
+};
+})();

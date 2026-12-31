@@ -1,196 +1,420 @@
+/*
+ * advisor.js — built-in financial advisor.
+ *
+ * Rule-based analysis of YOUR numbers, entirely on this device (no AI service,
+ * no internet). It produces a 0–100 health score, prioritised insights, and
+ * answers to common money questions. It is guidance, not licensed advice.
+ */
 (function () {
   'use strict';
-  const FT = window.FT = window.FT || {};
-  const LEVEL_ORDER = { danger: 0, warn: 1, info: 2, good: 3 };
-  const QUESTIONS = [
-    { id: 'first', label: 'What should I do first with my money?' },
-    { id: 'debt-free', label: 'How can I become debt-free faster?' },
-    { id: 'saving-enough', label: 'Am I saving enough?' },
-    { id: 'spending', label: 'Where is my money going?' },
-    { id: 'prepay-invest', label: 'Prepay my loan or invest?' },
-    { id: 'retire', label: 'Can I retire on time?' }
-  ];
-  function monthKey(date) { return String(date || '').slice(0, 7); }
-  function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
-  function monthlyExtra(surplus) { return Math.max(0, Math.floor((Math.max(0, surplus) / 2) / 500) * 500); }
-  function safeBudget(state) {
-    try { return FT.Budget.summary(state); }
-    catch (_) { return { salary: Number(state.salary) || 0, planned: 0, manualExpenses: 0, emis: 0, sip: 0, totalSavings: 0, surplus: Number(state.salary) || 0, categories: [] }; }
-  }
+  const FT = (window.FT = window.FT || {});
+
+  const clamp = (v, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, v));
+  const monthKey = (d = new Date()) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const EQUITY = ['stock', 'mutual-fund'];
+
+  /**
+   * Gather the numbers the advisor reasons about.
+   * deep=true also runs the (slower) debt-payoff comparison.
+   */
   function metrics(state, deep) {
-    state = state || {};
-    const now = new Date().toISOString().slice(0, 10), month = monthKey(now), budget = safeBudget(state), expenses = state.expenses || [];
-    const outgo = Math.max(0, Number(budget.planned) || 0) + Math.max(0, Number(budget.emis) || 0);
-    const includeFd = !!(state.emergency && state.emergency.includeFd);
-    const bankMoney = (state.accounts || []).reduce(function (sum, item) { return sum + Math.max(0, Number(item.balance) || 0); }, 0);
-    const fdMoney = includeFd ? (state.investments || []).filter(function (item) { return item.type === 'fd'; }).reduce(function (sum, item) { return sum + Math.max(0, Number(item.value) || 0); }, 0) : 0;
-    const bufferTarget = Math.max(1, Math.min(36, Math.round(Number(state.emergency && state.emergency.months) || 6)));
-    const bufferMonths = outgo > 0 ? (bankMoney + fdMoney) / outgo : null;
-    const cards = state.cards || [], cardLimit = cards.reduce(function (sum, item) { return sum + Math.max(0, Number(item.limit) || 0); }, 0);
-    const cardOutstanding = cards.reduce(function (sum, item) { return sum + Math.max(0, Number(item.outstanding) || 0); }, 0);
-    const cardUtilisation = cardLimit > 0 ? cardOutstanding / cardLimit * 100 : null;
-    const categorySpend = {};
-    expenses.filter(function (item) { return item.type === 'expense' && item.source !== 'emi' && item.source !== 'sip' && item.category !== 'Credit card payment' && monthKey(item.date) === month; }).forEach(function (item) { categorySpend[item.category || 'Uncategorised'] = (categorySpend[item.category || 'Uncategorised'] || 0) + (Number(item.amount) || 0); });
-    const categories = (budget.categories || []).filter(function (item) { return item.type === 'expense'; }).map(function (item) { return { name: item.name, planned: Number(item.amount) || 0, spent: categorySpend[item.name] || 0 }; });
-    const spent = Number(budget.manualExpenses) || 0, planned = Number(budget.planned) || 0;
-    const monthDate = new Date(now + 'T12:00:00'); let recentTotal = 0;
-    for (let i = 1; i <= 3; i++) {
-      const date = new Date(monthDate.getFullYear(), monthDate.getMonth() - i, 1), key = date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0');
-      recentTotal += expenses.filter(function (item) { return item.type === 'expense' && item.source !== 'emi' && item.source !== 'sip' && item.category !== 'Credit card payment' && monthKey(item.date) === key; }).reduce(function (sum, item) { return sum + (Number(item.amount) || 0); }, 0);
-    }
-    const spendingAverage = recentTotal / 3, spendingTrendPct = spendingAverage > 0 ? (spent - spendingAverage) / spendingAverage * 100 : null;
-    let portfolio = null, allocation = {}, investments = state.investments || [];
-    if (FT.Investments) {
-      try { portfolio = FT.Investments.portfolio(state); allocation = FT.Investments.totalByType(state); } catch (_) {}
-    }
-    const stockRows = investments.filter(function (item) { return item.type === 'stock'; }).map(function (item) {
-      const amount = FT.Investments && FT.Investments.value ? FT.Investments.value(item) : (Number(item.quantity) || 0) * (Number(item.currentPrice) || 0);
-      return { name: item.name || item.symbol || 'Stock', amount: amount, item: item };
-    }).sort(function (a, b) { return b.amount - a.amount; });
-    const loans = state.loans || [];
-    const costliestLoan = loans.slice().sort(function (a, b) { return (Number(b.rate) || 0) - (Number(a.rate) || 0) || (Number(b.balance) || 0) - (Number(a.balance) || 0); })[0] || null;
-    const debt = loans.reduce(function (sum, item) { return sum + Math.max(0, Number(item.balance) || 0); }, 0) + cardOutstanding;
-    const salary = Number(budget.salary) || Number(state.salary) || 0;
-    const debtToIncome = salary > 0 ? (Number(budget.emis) || 0) / salary * 100 : null;
-    const savingsRate = salary > 0 ? (salary - spent - (Number(budget.emis) || 0) - (Number(budget.sip) || 0)) / salary * 100 : null;
-    let retirement = null;
-    if (FT.Retirement && (salary > 0 || investments.length || Number(state.retirement && state.retirement.corpus) > 0)) {
-      try { retirement = FT.Retirement.compute(state); } catch (_) {}
-    }
-    let payoff = null;
-    if (deep && FT.Simulator && loans.length) {
-      try { payoff = FT.Simulator.compare(loans, monthlyExtra(Number(budget.surplus) || 0), 0, 'avalanche'); } catch (_) {}
-    }
-    let netWorthChange = null;
-    try {
-      const history = (state.snapshots || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
-      if (history.length >= 2) netWorthChange = Number(history[history.length - 1].netWorth) - Number(history[history.length - 2].netWorth);
-      else if (history.length === 1 && FT.NetWorth) netWorthChange = FT.NetWorth.compute(state).netWorth - Number(history[0].netWorth);
-    } catch (_) {}
-    const goalStats = (state.goals || []).map(function (goal) {
-      try { return { goal: goal, progress: FT.Goals ? FT.Goals.progress(goal, now) : null }; } catch (_) { return { goal: goal, progress: null }; }
+    const { fmt } = FT.ui;
+    const b = FT.Budget.summary(state);
+    const salary = state.salary;
+    const loans = state.loans.filter((l) => l.balance > 0.5);
+    const outgo = b.manualExpenses + b.emis;
+    const liquid = FT.Accounts.total(state);
+    const owed =
+      (state.cards || []).reduce((s, c) => s + Math.max(0, c.outstanding), 0);
+    const limit = (state.cards || []).reduce((s, c) => s + c.limit, 0);
+    const mk = monthKey();
+    const ms = FT.Expenses.summary(state, mk);
+    const trend = FT.Expenses.trend(state, mk, 'all', 6).map((t) => t.total);
+    const prior = trend.slice(2, 5).filter((v) => v > 0);
+    const priorAvg =
+      prior.length ? prior.reduce((s, v) => s + v, 0) / prior.length : 0;
+    const budgeted = ms.rows.filter((r) => r.budget > 0);
+    const portfolio = FT.Investments.portfolio(state);
+    const byType = {};
+    state.investments.forEach((i) => {
+      byType[i.type] = (byType[i.type] || 0) + FT.Investments.value(i);
     });
+    const stocks =
+      state.investments.filter((i) => i.type === 'stock')
+        .map((i) => ({ symbol: i.symbol, v: FT.Investments.value(i) }));
+    const stockTotal = stocks.reduce((s, x) => s + x.v, 0);
+    const topStock = stocks.slice().sort((a, c) => c.v - a.v)[0];
+    const topLoan = loans.slice().sort((a, c) => c.rate - a.rate)[0];
+    const retire = FT.Retirement.compute(state);
+
+    let payoff = null;
+    if (deep && loans.length && b.surplus >= 500) {
+      const extra = Math.max(500, Math.floor((b.surplus * 0.5) / 500) * 500);
+      const c = FT.Simulator.compare(state.loans, extra, 0);
+      payoff = {
+        extra,
+        interestSaved: c.interestSaved,
+        monthsSaved: c.monthsSaved,
+        months: c.plan.months,
+        cleared: c.plan.cleared
+      };
+    }
+    const snaps = state.snapshots;
+    const nwNow = snaps.length ? snaps[snaps.length - 1].netWorth : 0;
+    const nwThen = snaps.length > 3 ? snaps[snaps.length - 4].netWorth :
+      snaps.length > 1 ? snaps[0].netWorth :
+        null;
+
     return {
-      month: month, budget: budget, outgo: outgo, liquidMoney: bankMoney + fdMoney, bankMoney: bankMoney, fdMoney: fdMoney,
-      cardUtilisation: cardUtilisation, cardLimit: cardLimit, cardOutstanding: cardOutstanding,
-      spent: spent, planned: planned, spendingVsBudget: { spent: spent, planned: planned, ratio: planned > 0 ? spent / planned * 100 : null },
-      categories: categories, categorySpend: categorySpend, spendingAverage: spendingAverage, spendingTrendPct: spendingTrendPct,
-      portfolio: portfolio, allocation: allocation, investments: investments, topStock: stockRows[0] || null,
-      stockRows: stockRows, costliestLoan: costliestLoan, loans: loans, debt: debt, debtToIncome: debtToIncome,
-      savingsRate: savingsRate, bufferMonths: bufferMonths, bufferTarget: bufferTarget, emergencyIncludesFd: includeFd,
-      retirement: retirement, payoff: payoff, netWorthChange: netWorthChange, goals: goalStats,
-      biggestCategory: Object.keys(categorySpend).map(function (name) { return { name: name, amount: categorySpend[name] }; }).sort(function (a, b) { return b.amount - a.amount; })[0] || null,
-      equityPct: portfolio && portfolio.current > 0 ? investments.filter(function (item) { return item.type === 'stock' || item.type === 'mutual-fund'; }).reduce(function (sum, item) { return sum + (FT.Investments && FT.Investments.value ? FT.Investments.value(item) : item.type === 'stock' ? (Number(item.quantity) || 0) * (Number(item.currentPrice) || 0) : Number(item.value) || 0); }, 0) / portfolio.current * 100 : null
+      fmt,
+      b,
+      salary,
+      loans,
+      outgo,
+      liquid,
+      owed,
+      limit,
+      ms,
+      trend,
+      priorAvg,
+      budgeted,
+      portfolio,
+      byType,
+      stockTotal,
+      topStock,
+      topLoan,
+      retire,
+      payoff,
+      dti: salary > 0 ? (b.emis / salary) * 100 : 0,
+      savingsRate: salary > 0 ?
+        ((b.totalSavings + Math.max(0, b.surplus)) / salary) * 100 :
+        0,
+      // Emergency-fund target (months) is set on the Goals tab; FDs count only if
+      // the user opted in.
+      bufferTarget: (state.emergency && state.emergency.months) || 6,
+      bufferMonths: outgo > 0 ? (liquid +
+        (state.emergency && state.emergency.includeFd ?
+          FT.Investments.totalByType(state, 'fd') :
+          0)) /
+        outgo :
+        0,
+      util: limit > 0 ? (owed / limit) * 100 : null,
+      nwChange: nwThen === null ? null : nwNow - nwThen
     };
   }
-  function scoreFor(m) {
-    const parts = {};
-    if (m.debtToIncome != null) parts.debtLoad = clamp(Math.round((50 - m.debtToIncome) / 30 * 100), 0, 100);
-    if (m.savingsRate != null) parts.savingsRate = clamp(Math.round(m.savingsRate / 25 * 100), 0, 100);
-    if (m.bufferMonths != null) parts.emergencyFund = clamp(Math.round(m.bufferMonths / m.bufferTarget * 100), 0, 100);
-    if (m.cardUtilisation != null) parts.creditCardUse = clamp(Math.round((90 - m.cardUtilisation) / 60 * 100), 0, 100);
-    if (m.categories.length) parts.budgetDiscipline = Math.round(m.categories.filter(function (item) { return item.spent <= item.planned; }).length / m.categories.length * 100);
-    if (m.retirement && Number.isFinite(m.retirement.coverage)) parts.retirementReadiness = clamp(Math.round(m.retirement.coverage), 0, 100);
-    const values = Object.keys(parts).map(function (key) { return parts[key]; });
-    if (!values.length) return { parts: parts, overall: null, label: 'Not enough data' };
-    const overall = Math.round(values.reduce(function (sum, value) { return sum + value; }, 0) / values.length);
-    return { parts: parts, overall: overall, label: overall >= 80 ? 'Excellent' : overall >= 60 ? 'Good' : overall >= 40 ? 'Fair' : 'Needs attention' };
+
+  /** Score components (each 0–100) and the overall score. */
+  function score(state, m = metrics(state, false)) {
+    const parts = [];
+    if (m.salary > 0) {
+      parts.push({
+        key: 'debt',
+        label: 'Debt load (EMIs vs salary)',
+        value: clamp(100 - (m.dti - 20) * (100 / 30)),
+        detail: `${m.dti.toFixed(0)}% of salary`\
+      });
+      parts.push({
+        key: 'save',
+        label: 'Savings rate',
+        value: clamp((m.savingsRate / 25) * 100),
+        detail: `${m.savingsRate.toFixed(0)}% of salary`
+      });
+    }
+    if (m.outgo > 0)
+      parts.push({
+        key: 'cash',
+        label: 'Cash buffer',
+        value: clamp((m.bufferMonths / m.bufferTarget) * 100),
+        detail: `${m.bufferMonths.toFixed(1)} of ${m.bufferTarget} target months`
+      });
+    if (m.util !== null)
+      parts.push({
+        key: 'card',
+        label: 'Credit card use',
+        value: clamp(100 - (m.util - 30) * (100 / 60)),
+        detail: `${m.util.toFixed(0)}% of limit`
+      });
+    if (m.budgeted.length && m.ms.spent > 0) {
+      const within = m.budgeted.filter((r) => r.spent <= r.budget).length;
+      parts.push({
+        key: 'budget',
+        label: 'Budget discipline (this month)',
+        value: (within / m.budgeted.length) * 100,
+        detail: `${within} of ${m.budgeted.length} categories within budget`
+      });
+    }
+    if (m.retire.needed > 0)
+      parts.push({
+        key: 'retire',
+        label: 'Retirement readiness',
+        value: clamp(m.retire.coverage),
+        detail: `${Math.min(150, m.retire.coverage).toFixed(0)}% of target`
+      });
+    const overall = parts.length ?
+      Math.round(parts.reduce((s, p) => s + p.value, 0) / parts.length) :
+      null;
+    const label = overall === null ? 'Not enough data' :
+      overall >= 80 ? 'Excellent' :
+        overall >= 60 ? 'Good' :
+          overall >= 40 ? 'Fair' :
+            'Needs attention';
+    return { parts, overall, label };
   }
-  function score(state) { return scoreFor(metrics(state, false)); }
-  function buildInsights(state, m) {
-    const list = [], add = function (level, title, text, view) { list.push({ level: level, title: title, text: text, view: view || 'dashboard' }); };
-    if (!(m.budget.salary > 0)) add('danger', 'Add your monthly income', 'Enter your salary in Budget so debt, savings and affordability guidance can be measured.', 'budget');
-    if (m.debtToIncome != null) {
-      if (m.debtToIncome >= 40) add('danger', 'EMIs are heavy', 'Loan EMIs use ' + FT.ui.pct(m.debtToIncome, 1) + ' of income. Avoid taking on new fixed payments and review the highest-rate loan.', 'loans');
-      else if (m.debtToIncome >= 30) add('warn', 'EMIs take a large share', 'Loan EMIs use ' + FT.ui.pct(m.debtToIncome, 1) + ' of income. Keep new borrowing within a lower monthly commitment.', 'loans');
-      else if (m.budget.emis > 0) add('good', 'EMI load is manageable', 'Loan EMIs use ' + FT.ui.pct(m.debtToIncome, 1) + ' of income.', 'loans');
+
+  /** 
+   * Prioritised insights: [{ level: 'danger'|'warn'|'info'|'good', title, text, 
+   * view }]
+   */
+  function insights(state, m = metrics(state, true)) {
+    const { fmt, esc: e } = FT.ui;
+    const out = [];
+    const add = (level, title, text, view) =>
+      out.push({ level, title, text, view });
+
+    if (!(m.salary > 0))
+      add('info', 'Add your salary',
+        'Most checks compare your spending and debt with your income. Set it on the Budget tab.',
+        'budget');
+
+    if (m.salary > 0) {
+      if (m.dti >= 40)
+        add('danger', 'EMIs are too heavy',
+          `Your EMIs take ${m.dti.toFixed(
+            0)}% of your salary. Lenders and planners prefer under 30–35%. Avoid new loans and put every spare rupee toward the highest-rate loan.`,
+          'loans');
+      else if (m.dti >= 30)
+        add('warn', 'EMIs are on the high side',
+          `EMIs use ${m.dti.toFixed(
+            0)}% of your salary — okay, but little room for shocks. Aim to bring this under 30%.`,
+          'loans');
+      else if (m.b.emis > 0)
+        add('good', 'Debt load is healthy',
+          `EMIs are ${m.dti.toFixed(
+            0)}% of your salary, comfortably under the 30–35% guideline.`,
+          'loans');
+
+      if (m.savingsRate < 10)
+        add('warn', 'Savings rate is low',
+          `You are setting aside about ${m.savingsRate.toFixed(0)
+          }% of your salary. Try to reach 20% — start by automating a SIP on salary day.`,
+          'recurring');
+      else if (m.savingsRate < 20)
+        add('info', 'Savings rate can improve',
+          `You save about ${m.savingsRate.toFixed(0)
+          }% of your salary. Every 1% more compounds into a large retirement difference.`,
+          'budget');
+      else
+        add('good', 'Strong savings rate',
+          `You save about ${m.savingsRate.toFixed(0)
+          }% of your salary — above the 20% benchmark.`,
+          'budget');
+
+      if (m.b.surplus < 0)
+        add('danger', 'Budget is over your salary',
+          `Planned spending, EMIs and savings exceed your salary by ${fmt(-m.b.surplus)} a month. Trim categories on the Budget tab.`,
+          'budget');
     }
-    if (m.savingsRate != null) {
-      if (m.savingsRate < 10) add('warn', 'Savings rate is low', 'Your estimated savings rate is ' + FT.ui.pct(m.savingsRate, 1) + '. Start with an amount you can automate consistently.', 'budget');
-      else if (m.savingsRate < 20) add('info', 'Room to improve savings', 'Your estimated savings rate is ' + FT.ui.pct(m.savingsRate, 1) + '. A gradual move toward 20% can strengthen your plan.', 'budget');
-      else add('good', 'Strong savings rate', 'Your estimated savings rate is ' + FT.ui.pct(m.savingsRate, 1) + '.', 'budget');
+
+    if (m.outgo > 0) {
+      const tgt = m.bufferTarget;
+      if (m.bufferMonths < Math.min(3, tgt)) add('danger', 'Thin emergency fund', `Your emergency money covers only ${m.bufferMonths.toFixed(1)} months of expenses and EMIs (target ${tgt}). Build up to ${Math.min(3, tgt)} months first, then the full target — it protects you from job loss or a medical bill.`, 'goals');
+      else if (m.bufferMonths < tgt) add('warn', `Emergency fund below ${tgt} months`, `You hold ${m.bufferMonths.toFixed(1)} months of outgo. Your target is ${tgt} months (change it on the Goals tab).`, 'goals');
+      else add('good', 'Emergency fund is covered', `Your emergency money covers ${m.bufferMonths.toFixed(1)} months of expenses and EMIs (target ${tgt}).`, 'goals');
     }
-    if (m.budget.salary > 0 && m.outgo > m.budget.salary) add('danger', 'Planned expenses exceed income', 'Planned monthly expenses plus EMIs are higher than your monthly salary.', 'budget');
-    if (m.bufferMonths != null) {
-      const minimum = Math.min(3, m.bufferTarget);
-      if (m.bufferMonths < minimum) add('warn', 'Emergency buffer is thin', 'Liquid money covers ' + m.bufferMonths.toFixed(1) + ' months of planned expenses and EMIs; aim first for ' + minimum + ' months.', 'savings-goals');
-      else if (m.bufferMonths < m.bufferTarget) add('info', 'Build toward your full buffer', 'Your emergency fund covers ' + m.bufferMonths.toFixed(1) + ' of ' + m.bufferTarget + ' target months.', 'savings-goals');
-      else add('good', 'Emergency fund target covered', 'Your liquid money covers the selected emergency-fund target.', 'savings-goals');
-    }
-    if (m.costliestLoan) {
-      const loan = m.costliestLoan, schedule = FT.Loans && FT.Loans.schedule ? FT.Loans.schedule(loan) : null;
-      add('info', 'Highest-rate loan: ' + (loan.name || 'Loan'), 'Rate ' + FT.ui.pct(loan.rate, 2) + (schedule ? '; estimated remaining interest ' + FT.ui.fmt(schedule.totalInterest) : '') + '.', 'loans');
-      if (loan.rate >= 10) add('warn', 'Consider prioritising this loan', 'A ' + FT.ui.pct(loan.rate, 2) + ' borrowing rate is high; after keeping a cash buffer, compare prepayment with expected investment returns.', 'loan-optimizer');
-      else if (loan.rate <= 8) add('info', 'Compare prepayment with investing', 'At ' + FT.ui.pct(loan.rate, 2) + ', compare guaranteed interest saved with your risk-adjusted investment plan.', 'loan-optimizer');
-      else add('info', 'Balance prepayment and investing', 'The loan rate is between 8% and 10%; compare the loan’s effective cost, taxes and investment risk.', 'loan-optimizer');
-      if (m.payoff && m.payoff.interestSaved > 0) add('good', 'Extra payments can save interest', 'An extra ' + FT.ui.fmt(monthlyExtra(m.budget.surplus)) + ' per month could save about ' + FT.ui.fmt(m.payoff.interestSaved) + ' in simulated interest.', 'payoff-simulator');
-    }
-    if (m.cardUtilisation != null && m.cardUtilisation >= 80) add('warn', 'Credit-card utilisation is high', 'Cards use ' + FT.ui.pct(m.cardUtilisation, 1) + ' of their combined limits. Lower balances where practical.', 'credit-cards');
-    const overspent = m.categories.filter(function (item) { return item.spent > item.planned; });
-    overspent.forEach(function (item) { add('warn', item.name + ' is over budget', 'Spending is ' + FT.ui.fmt(item.spent - item.planned) + ' above this month’s plan.', 'budget'); });
-    if (m.spendingTrendPct != null && m.spendingTrendPct > 15) add('warn', 'Spending is above its recent average', 'This month’s spending is ' + FT.ui.pct(m.spendingTrendPct, 0) + ' above the average of the previous three months.', 'income-expenses');
-    if (m.biggestCategory) add('info', 'Largest expense category: ' + m.biggestCategory.name, 'This month, ' + FT.ui.fmt(m.biggestCategory.amount) + ' went to this category.', 'income-expenses');
-    if (!m.investments.length) add('info', 'No investments are tracked', 'Add your holdings to include them in portfolio and retirement estimates.', 'investments');
-    if (m.portfolio && m.portfolio.current > 0 && Number((state.retirement || {}).age || 30) < 40 && m.equityPct != null && m.equityPct < 20) add('info', 'Review your asset mix', 'Tracked equity holdings are ' + FT.ui.pct(m.equityPct, 1) + ' of the portfolio. Consider your goals and risk tolerance before changing allocation.', 'investments');
-    const classes = Object.keys(m.allocation || {}).map(function (key) { return { name: key, value: Number(m.allocation[key].value) || 0 }; }).sort(function (a, b) { return b.value - a.value; });
-    if (m.portfolio && m.portfolio.current > 0 && classes[0] && classes[0].value / m.portfolio.current >= .7) add('warn', 'Portfolio is concentrated', classes[0].name + ' represents ' + FT.ui.pct(classes[0].value / m.portfolio.current * 100, 1) + ' of tracked investments.', 'investments');
-    const stockTotal = m.stockRows.reduce(function (sum, item) { return sum + item.amount; }, 0);
-    if (stockTotal > 0 && m.topStock && m.topStock.amount / stockTotal >= .5) add('warn', 'One stock dominates tracked shares', m.topStock.name + ' is at least half of the tracked stock value.', 'investments');
-    m.goals.forEach(function (entry) {
-      const p = entry.progress;
-      if (!p) return;
-      if (p.overdue) add('warn', 'A savings goal is past its deadline', (entry.goal.name || 'A goal') + ' still has ' + FT.ui.fmt(p.remaining) + ' left.', 'savings-goals');
-      else if (!p.done && p.monthlyAmountNeeded > Math.max(0, m.budget.surplus)) add('info', 'Review a goal deadline', (entry.goal.name || 'A goal') + ' needs about ' + FT.ui.fmt(p.monthlyAmountNeeded) + ' per month, above the current surplus.', 'savings-goals');
-    });
-    if (m.retirement) add(m.retirement.onTrack ? 'good' : 'warn', m.retirement.onTrack ? 'Retirement estimate is on track' : 'Retirement estimate has a shortfall', m.retirement.onTrack ? 'The projected corpus currently meets the estimated need.' : 'Review your timeline, expected expenses and regular contributions.', 'retirement');
-    if (FT.Insurance && (state.insurance || []).length) {
-      const insurance = FT.Insurance.summary(state), inDebt = m.debt > 0;
-      if (inDebt && !insurance.hasTerm) add('warn', 'Review term-life protection', 'No active term-life policy is tracked while debt remains.', 'insurance');
-      if (!insurance.hasHealth) add('warn', 'Review health cover', 'No active health policy is tracked.', 'insurance');
-      if (insurance.noNominee && insurance.noNominee.length) add('info', 'Add nominees to life policies', insurance.noNominee.length + ' life or term policy/policies have no nominee recorded.', 'insurance');
-    }
-    if (m.netWorthChange != null) add(m.netWorthChange >= 0 ? 'good' : 'warn', m.netWorthChange >= 0 ? 'Net worth increased' : 'Net worth decreased', 'Change since the previous snapshot: ' + FT.ui.fmt(m.netWorthChange) + '.', 'net-worth');
-    return list.map(function (item, index) { return Object.assign({ _order: index }, item); }).sort(function (a, b) { return LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level] || a._order - b._order; }).map(function (item) { delete item._order; return item; });
-  }
-  function insights(state) { return buildInsights(state || {}, metrics(state || {}, true)); }
-  function scoreLabel(value) { return value >= 80 ? 'Excellent' : value >= 60 ? 'Good' : value >= 40 ? 'Fair' : 'Needs attention'; }
-  function answer(state, id) {
-    state = state || {};
-    const m = metrics(state, false), checklist = function (rows) { return rows.map(function (row) { return { done: !!row[1], text: row[0] }; }); };
-    if (id === 'first') return { title: QUESTIONS[0].label, text: 'Use this order as a practical starting point:', checklist: checklist([
-      ['Build an initial emergency buffer.', m.bufferMonths != null && m.bufferMonths >= Math.min(1, m.bufferTarget)],
-      ['Prioritise high-rate debt.', !m.costliestLoan || m.costliestLoan.rate < 10],
-      ['Automate a regular saving or investment amount.', m.portfolio && m.portfolio.monthlySip > 0],
-      ['Build the full emergency-fund target.', m.bufferMonths != null && m.bufferMonths >= m.bufferTarget],
-      ['Review the retirement projection.', !!(m.retirement && m.retirement.onTrack)],
-      ['Compare loan prepayment with investing after the cash buffer.', !m.costliestLoan || m.costliestLoan.rate <= 8]
-    ]) };
-    if (id === 'debt-free') return { title: QUESTIONS[1].label, text: 'Pay every minimum EMI on time, direct extra money to the highest-rate loan (avalanche), then roll each freed EMI into the next loan. Use windfalls only after protecting your emergency buffer. Compare refinance fees and the new total interest before transferring a balance.' };
-    if (id === 'saving-enough') {
-      const needPct = m.budget.salary > 0 ? m.outgo / m.budget.salary * 100 : null;
-      const wantPct = needPct == null || m.savingsRate == null ? null : Math.max(0, 100 - needPct - m.savingsRate);
-      return { title: QUESTIONS[2].label, text: 'A common budgeting reference is 50/30/20: around 50% of take-home pay for needs, 30% for wants and at least 20% for savings and debt goals. Your tracked needs (planned expenses plus EMIs) are ' + (needPct == null ? 'unavailable until salary is entered' : FT.ui.pct(needPct, 1)) + ', estimated savings are ' + (m.savingsRate == null ? 'unavailable' : FT.ui.pct(m.savingsRate, 1)) + ', and the unclassified remainder is ' + (wantPct == null ? 'unavailable' : FT.ui.pct(wantPct, 1)) + '. The remainder is approximate because categories are not classified as needs or wants. Treat the split as a guide and adjust for your obligations and goals.' };
-    }
-    if (id === 'spending') return { title: QUESTIONS[3].label, text: m.biggestCategory ? 'Your largest recorded category this month is ' + m.biggestCategory.name + ' at ' + FT.ui.fmt(m.biggestCategory.amount) + '. Total tracked spending is ' + FT.ui.fmt(m.spent) + ' against a planned expense budget of ' + FT.ui.fmt(m.planned) + '.' : 'No expense transactions are recorded for this month yet. Add transactions to see your spending breakdown.' };
-    if (id === 'prepay-invest') return { title: QUESTIONS[4].label, text: !m.costliestLoan ? 'No loan is currently tracked. Keep an emergency buffer and compare investment options against your goals and risk tolerance.' : m.costliestLoan.rate >= 10 ? 'Your highest loan rate is ' + FT.ui.pct(m.costliestLoan.rate, 2) + '. After keeping a suitable cash buffer, prepayment can provide a predictable interest saving; compare it with investment risk and any fees.' : m.costliestLoan.rate <= 8 ? 'Your highest loan rate is ' + FT.ui.pct(m.costliestLoan.rate, 2) + '. You could compare investing with prepayment, while accounting for taxes, risk, liquidity and loan terms.' : 'Your highest loan rate is ' + FT.ui.pct(m.costliestLoan.rate, 2) + '. This is a close comparison; weigh guaranteed interest savings against uncertain returns, liquidity and fees.' };
-    if (id === 'retire') return { title: QUESTIONS[5].label, text: !m.retirement ? 'Enter retirement assumptions and tracked investments to estimate the corpus gap and required monthly SIP.' : (m.retirement.onTrack ? 'Your current assumptions project ' + FT.ui.fmt(m.retirement.projectedCorpus) + ' against an estimated need of ' + FT.ui.fmt(m.retirement.corpusNeeded) + '.' : 'Your projection is short by ' + FT.ui.fmt(m.retirement.gap) + '. Try changing the timeline, contributions or expense assumptions in Retirement.') };
-    return { title: 'Question not found', text: 'Choose one of the listed questions.' };
-  }
-  function render(root) {
-    const state = FT.Storage.state, m = metrics(state, true), result = scoreFor(m), notes = buildInsights(state, m);
-    const parts = Object.keys(result.parts).map(function (key) { const label = ({ debtLoad: 'Debt load', savingsRate: 'Savings rate', emergencyFund: 'Emergency fund', creditCardUse: 'Credit-card use', budgetDiscipline: 'Budget discipline', retirementReadiness: 'Retirement readiness' })[key] || key; return '<article class="card"><span>' + FT.ui.esc(label) + '</span><strong>' + result.parts[key] + '/100</strong></article>'; }).join('');
-    root.innerHTML = '<section class="panel"><h1>Advisor</h1><p>This on-device guidance is educational and is not licensed financial advice.</p><section class="card advisor-score"><h2>Financial health score</h2><div class="progress" role="progressbar" aria-label="Financial health score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + (result.overall == null ? 0 : result.overall) + '"><span style="width:' + (result.overall == null ? 0 : result.overall) + '%"></span></div><p><strong>' + (result.overall == null ? 'Not enough data' : result.overall + ' / 100 · ' + FT.ui.esc(result.label)) + '</strong></p><div class="card-grid">' + (parts || '<p>Add income, expenses, accounts or goals to build your score.</p>') + '</div></section>' +
-      '<h2>Insights</h2><div class="insight-list">' + (notes.length ? notes.map(function (item) { return '<article class="panel alert-row ' + FT.ui.esc(item.level) + '"><h3>' + FT.ui.esc(item.title) + '</h3><p>' + FT.ui.esc(item.text) + '</p><a class="button secondary" href="#' + FT.ui.esc(item.view) + '">Go</a></article>'; }).join('') : '<p>Add some financial details to receive tailored guidance.</p>') + '</div>' +
-      '<h2>Questions</h2><div class="button-row">' + QUESTIONS.map(function (item) { return '<button type="button" class="button secondary" data-question="' + FT.ui.esc(item.id) + '">' + FT.ui.esc(item.label) + '</button>'; }).join('') + '</div><section id="advisor-answer" class="panel" aria-live="polite" hidden></section></section>';
-    root.querySelectorAll('[data-question]').forEach(function (button) { button.addEventListener('click', function () {
-      const response = answer(FT.Storage.state, button.dataset.question), host = root.querySelector('#advisor-answer');
-      host.innerHTML = '<h3>' + FT.ui.esc(response.title) + '</h3><p>' + FT.ui.esc(response.text) + '</p>';
-      if (response.checklist) {
-        const list = document.createElement('ul'); response.checklist.forEach(function (item) { const row = document.createElement('li'); row.textContent = (item.done ? '✅ ' : '⬜ ') + item.text; list.appendChild(row); }); host.appendChild(list);
+
+    if (m.topLoan) {
+      if (m.payoff) {
+        add('info', `Attack ${m.topLoan.name} first (${m.topLoan.rate}%)`,
+          `It is your costliest loan. Adding ${fmt(m.payoff.extra)} a month (about half your surplus) and rolling freed-up EMIs forward clears all debt ${m.payoff.monthsSaved === null ? 'much' : m.payoff.monthsSaved + ' months'} sooner and saves about ${fmt(m.payoff.interestSaved)} in interest.`, 'simulator');
+      } else if (m.b.surplus < 500) {
+        add('warn', 'No spare money for debt', `With a surplus of ${fmt(m.b.surplus)} there is nothing to prepay ${e(m.topLoan.name)} with. Look for a category to trim or a way to raise income.`, 'budget');
       }
-      host.hidden = false;
-    }); });
+      const r = m.topLoan.rate;
+      add('info', r >= 10 ? 'Prepaying beats investing here' : r <= 8 ? 'Your loan rate is low' : 'Prepay vs invest: close call',
+        r >= 10 ? `${e(m.topLoan.name)} costs ${r}% — a guaranteed, risk-free "return" from prepaying that is hard to beat after tax and risk. Clear it before adding to equity beyond your core SIP.`
+          : r <= 8 ? `At ${r}%, investing surplus in diversified funds can plausibly earn more than prepaying saves — though prepaying is the safer choice. A split of the two is reasonable.`
+            : `At ${r}% the gap to likely investment returns is small. Splitting spare money between prepayment and SIPs balances safety and growth.`, 'optimizer');
+    }
+
+    if (m.util !== null && m.util > 30) {
+      add(m.util > 60 ? 'danger' : 'warn', 'High credit card utilisation', `You use ${m.util.toFixed(0)}% of your card limits. Keep it under 30% — it affects your credit score — and pay the full bill every month to avoid ~36–42% interest.`, 'cards');
+    }
+
+    const over = m.budgeted.filter((r) => r.spent > r.budget);
+    if (over.length) add('warn', `${over.length} categor${over.length === 1 ? 'y' : 'ies'} over budget this month`, over.slice(0, 3).map((r) => `${e(r.name)} (${fmt(r.spent - r.budget)} over)`).join(', ') + '.', 'expenses');
+    if (m.priorAvg > 0 && m.ms.spent > m.priorAvg * 1.2) {
+      add('warn', 'Spending is up', `This month's tracked spending (${fmt(m.ms.spent)}) is ${(((m.ms.spent / m.priorAvg) - 1) * 100).toFixed(0)}% above your recent average (${fmt(m.priorAvg)}).`, 'expenses');
+    }
+    if (m.ms.spent > 0) {
+      const top = m.ms.rows.slice().sort((a, c) => c.spent - a.spent)[0];
+      if (top && top.spent / m.ms.spent > 0.4 && m.ms.rows.filter((r) => r.spent > 0).length > 2) {
+        add('info', `${top.name} is your biggest expense`, `${((top.spent / m.ms.spent) * 100).toFixed(0)}% of this month's tracked spending (${fmt(top.spent)}). Small cuts here move the needle most.`, 'expenses');
+      }
+    }
+
+    if (!m.portfolio.current && m.b.surplus > 0) add('info', 'Start investing', `You have no investments recorded and a surplus of ${fmt(m.b.surplus)}. A small monthly SIP in a diversified index fund is a simple start.`, 'investments');
+    if (m.portfolio.current > 0) {
+      const equity = EQUITY.reduce((s, t) => s + (m.byType[t] || 0), 0);
+      const eqPct = (equity / m.portfolio.current) * 100;
+      if (m.retire.age < 40 && eqPct < 20) add('info', 'Little growth exposure', `Only ${eqPct.toFixed(0)}% of your investments are in stocks or equity funds. At your age a higher equity share usually builds wealth faster (match it to your risk comfort).`, 'investments');
+      const biggest = Object.entries(m.byType).sort((a, c) => c[1] - a[1])[0];
+      if (biggest && biggest[1] / m.portfolio.current > 0.6 && !['epf', 'ppf', 'nps'].includes(biggest[0])) {
+        add('info', 'Concentrated portfolio', `${((biggest[1] / m.portfolio.current) * 100).toFixed(0)}% of your investments sit in ${FT.Investments.typeLabel(biggest[0])}. Spreading across asset types reduces risk.`, 'investments');
+      }
+      if (m.topStock && m.stockTotal > 0 && m.topStock.v / m.stockTotal > 0.35 && m.stockTotal > 0 && Object.keys(m.byType).length) {
+        add('info', 'One stock dominates', `${e(m.topStock.symbol)} is ${((m.topStock.v / m.stockTotal) * 100).toFixed(0)}% of your stock holdings. Consider an index fund for diversification.`, 'investments');
+      }
+    }
+
+    state.goals.forEach((g) => {
+      const p = FT.Goals.progress(g);
+      if (p.done) return;
+      if (p.overdue) add('warn', `Goal "${g.name}" is past its date`, `${fmt(p.remaining)} still to go. Move the date or save more each month.`, 'goals');
+      else if (p.perMonth && p.perMonth > Math.max(0, m.b.surplus)) add('warn', `Goal "${g.name}" is out of reach on time`, `It needs ${fmt(p.perMonth)}/month but your surplus is ${fmt(m.b.surplus)}. Extend the deadline or trim spending.`, 'goals');
+    });
+
+    if (m.retire.needed > 0) {
+      if (m.retire.onTrack) add('good', 'Retirement is on track', `Your projected corpus of ${fmt(m.retire.projected)} meets the ${fmt(m.retire.needed)} you need at ${m.retire.retire}.`, 'retirement');
+      else add('warn', 'Retirement shortfall', `You are about ${fmt(m.retire.gap)} short at age ${m.retire.retire}. ${m.retire.requiredSip === null ? 'Consider a later retirement age.' : `A SIP of about ${fmt(m.retire.requiredSip)}/month would close it.`}`, 'retirement');
+    }
+
+    // Insurance gaps (only when the user tracks policies, or has dependants' worth of debt)
+    if (FT.Insurance) {
+      const ins = FT.Insurance.summary(state);
+      if (m.loans.length && !ins.hasTerm && ins.count > 0) add('info', 'No term cover recorded', 'You have loans but no term life policy recorded. Term cover roughly 10–15 times your annual income keeps your family from inheriting the debt.', 'insurance');
+      if (!ins.hasHealth && ins.count > 0) add('warn', 'No health insurance recorded', 'A medical emergency is the fastest way to drain savings and take on debt. Add your health policy, or consider one.', 'insurance');
+      if (ins.noNominee.length) add('warn', 'Policies without a nominee', `${ins.noNominee.length} life polic${ins.noNominee.length === 1 ? 'y has' : 'ies have'} no nominee recorded, which can delay claims.`, 'insurance');
+    }
+
+    if (m.nwChange !== null) {
+      add(m.nwChange >= 0 ? 'good' : 'warn', m.nwChange >= 0 ? 'Net worth is rising' : 'Net worth is falling',
+        `It has ${m.nwChange >= 0 ? 'grown' : 'dropped'} by ${fmt(Math.abs(m.nwChange))} over your recent history.`, 'networth');
+    }
+
+    const order = { danger: 0, warn: 1, info: 2, good: 3 };
+    return out.sort((a, c) => order[a.level] - order[c.level]);
   }
-  FT.Advisor = { QUESTIONS: QUESTIONS, metrics: metrics, score: score, insights: insights, answer: answer, render: render };
-  FT.App.register({ id: 'advisor', label: 'Advisor', render: render });
-}());
+
+  /* ------------------------------ Q&A ------------------------------ */
+
+  const QUESTIONS = [
+    { id: 'first', q: 'What should I do first with my money?' },
+    { id: 'debt', q: 'How can I become debt-free faster?' },
+    { id: 'saving', q: 'Am I saving enough?' },
+    { id: 'where', q: 'Where is my money going?' },
+    { id: 'prepay', q: 'Prepay my loan or invest?' },
+    { id: 'retire', q: 'Can I retire on time?' }
+  ];
+
+  function answer(state, id) {
+    const m = metrics(state, true);
+    const { fmt, esc } = FT.ui;
+    const ul = (items) => `<ul>${items.map((i) => `<li>${i}</li>`).join('')}</ul>`;
+
+    switch (id) {
+      case 'first': {
+        const steps = [];
+        const tick = (ok) => (ok ? '✅' : '⬜');
+        steps.push(`${tick(m.bufferMonths >= Math.min(3, m.bufferTarget))} <strong>Build a ${Math.min(3, m.bufferTarget)}-month cash buffer</strong> — you have ${m.bufferMonths.toFixed(1)} months.`);
+        steps.push(`${tick(!m.topLoan || m.topLoan.rate < 12)} <strong>Clear any debt above ~12%</strong> (credit cards, personal loans)${m.topLoan && m.topLoan.rate >= 12 ? ` — start with ${esc(m.topLoan.name)} at ${m.topLoan.rate}%` : ''}.`);
+        steps.push(`${tick(m.savingsRate >= 15)} <strong>Automate saving</strong> of at least 15–20% of salary — you are at ${m.savingsRate.toFixed(0)}%.`);
+        steps.push(`${tick(m.bufferMonths >= m.bufferTarget)} <strong>Grow the emergency fund to ${m.bufferTarget} months.</strong>`);
+        steps.push(`${tick(m.retire.onTrack)} <strong>Fund retirement</strong> — ${m.retire.onTrack ? 'you are on track' : `about ${m.retire.requiredSip === null ? 'more than possible' : fmt(m.retire.requiredSip) + '/month'} needed`}.`);
+        steps.push(`${tick(false)} <strong>Prepay lower-rate loans and invest the rest</strong> for goals.`);
+        return `<p>A sensible order for most people, with where you stand:</p><ol>${steps.map((s) => `<li>${s}</li>`).join('')}</ol>`;
+      }
+      case 'debt': {
+        if (!m.loans.length) return '<p>You have no outstanding loans — nothing to pay off. 🎉</p>';
+        const lines = [`Pay the <strong>minimum EMI on every loan</strong>, then send every spare rupee to the <strong>highest-rate loan</strong> (${esc(m.topLoan.name)}, ${m.topLoan.rate}%). When a loan closes, add its EMI to the next one (the "avalanche" method).`];
+        if (m.payoff) lines.push(`With ${fmt(m.payoff.extra)} extra a month (about half your surplus) you would be debt-free ${m.payoff.cleared ? `in ${m.payoff.months} months` : 'much sooner'} — ${m.payoff.monthsSaved === null ? '' : m.payoff.monthsSaved + ' months earlier and '}saving ${fmt(m.payoff.interestSaved)} in interest.`);
+        else lines.push(`Your surplus is ${fmt(m.b.surplus)} — free up money first: trim a category, or sell something you don't use.`);
+        lines.push('Send windfalls (bonus, tax refund) as lump sums — the Loan Optimizer shows the effect of a yearly bonus prepayment.');
+        lines.push('Ask lenders for a lower rate or compare a balance transfer — the Optimizer has a break-even check.');
+        return ul(lines);
+      }
+      case 'saving': {
+        if (!(m.salary > 0)) return '<p>Add your salary on the Budget tab so I can compare.</p>';
+        const needs = m.b.manualExpenses + m.b.emis, wants = 0, sav = m.b.totalSavings + Math.max(0, m.b.surplus);
+        const p = (v) => ((v / m.salary) * 100).toFixed(0);
+        return `<p>The 50/30/20 rule: about 50% of income on needs, 30% on wants, 20% on savings. Your plan:</p>${ul([
+          `Spending + EMIs: <strong>${p(needs)}%</strong> (${fmt(needs)})`,
+          `Saved or invested (SIP, savings, unallocated surplus): <strong>${p(sav)}%</strong> (${fmt(sav)})`])}
+          <p>${m.savingsRate >= 20 ? 'You meet the 20% savings benchmark. 👏' : `You are ${(20 - m.savingsRate).toFixed(0)} percentage points short of 20% — about ${fmt(((20 - m.savingsRate) / 100) * m.salary)} more a month.`}</p>
+          <p class="muted small">Your budget does not separate needs from wants, so spending and EMIs are shown together.</p>`;
+      }
+      case 'where': {
+        const rows = m.ms.rows.filter((r) => r.spent > 0).sort((a, c) => c.spent - a.spent).slice(0, 5);
+        if (!rows.length) return '<p>No spending is logged for this month yet. Add expenses in Income & Expenses and ask again.</p>';
+        return `<p>Your top categories this month (tracked spending ${fmt(m.ms.spent)}):</p>${ul(rows.map((r) =>
+          `${esc(FT.Expenses.iconFor(state, r.name))} <strong>${esc(r.name)}</strong> — ${fmt(r.spent)} (${((r.spent / m.ms.spent) * 100).toFixed(0)}%)${r.budget > 0 ? `, ${r.spent > r.budget ? `<span class="neg">${fmt(r.spent - r.budget)} over budget</span>` : `${fmt(r.budget - r.spent)} left`}` : ''}`))}
+          ${m.b.emis > 0 ? `<p>On top of that, EMIs take ${fmt(m.b.emis)} (${m.dti.toFixed(0)}% of salary).</p>` : ''}`;
+      }
+      case 'prepay': {
+        if (!m.topLoan) return '<p>You have no loans, so every spare rupee can go to investing or goals.</p>';
+        const r = m.topLoan.rate;
+        return `<p>Your costliest loan is <strong>${esc(m.topLoan.name)} at ${r}%</strong>.</p>${ul([
+          `Prepaying earns you a <strong>guaranteed ${r}%</strong> (the interest you stop paying).`,
+          'Equity funds have historically returned about 10–13% a year over long periods, but with no guarantee and with ups and downs.',
+          r >= 10 ? 'Verdict: <strong>prepay first</strong>, keeping your normal SIP going for long-term goals.'
+            : r <= 8 ? 'Verdict: <strong>invest more</strong> is reasonable if you can handle volatility; prepaying is the safe choice.'
+              : 'Verdict: <strong>split it</strong> — roughly half to prepayment, half to SIPs.',
+          'Always keep a cash buffer first, and check for prepayment charges.'])}
+          <p class="muted small">Use the Loan Optimizer to see exactly what a prepayment saves.</p>`;
+      }
+      case 'retire': {
+        const r = m.retire;
+        return `<p>Retiring at <strong>${r.retire}</strong> (in ${r.years} years) and planning to age ${r.life}:</p>${ul([
+          `You will need about <strong>${fmt(r.needed)}</strong> then (spending ${fmt(r.annualAtRetire / 12)}/month in future rupees).`,
+          `On your current path you will have about <strong>${fmt(r.projected)}</strong>.`,
+          r.onTrack ? '✅ <strong>You are on track.</strong>' : `⚠ A gap of <strong>${fmt(r.gap)}</strong>${r.requiredSip === null ? '' : ` — raise your SIP to about <strong>${fmt(r.requiredSip)}/month</strong>`}.`])}
+          <p class="muted small">Adjust age, inflation and returns on the Retirement tab.</p>`;
+      }
+    }
+    return '';
+  }
+
+  /* ------------------------------ View ------------------------------ */
+
+  let asked = null;
+
+  function render(root) {
+    const { esc } = FT.ui;
+    const st = FT.Storage.state;
+    const m = metrics(st, true);
+    const sc = score(st, m);
+    const list = insights(st, m);
+    const icon = { danger: '🚨', warn: '⚠️', info: '💡', good: '✅' };
+    const color = sc.overall === null ? '' : sc.overall >= 80 ? 'pos' : sc.overall >= 60 ? '' : 'neg';
+
+    root.innerHTML = `
+      <div class="view-head"><h2>Financial Advisor</h2></div>
+      <p class="muted small" style="margin-top:-.5rem">Built-in and private: it analyses your numbers on this device — nothing is sent anywhere. It is guidance, not licensed financial advice.</p>
+      <div class="grid-2">
+        <div class="panel"><h3>Financial Health Score</h3>
+          <div style="display:flex;align-items:baseline;gap:.8rem"><span class="value ${color}" style="font-size:3rem;font-weight:800">${sc.overall === null ? '—' : sc.overall}</span><span class="muted">/ 100 · <strong>${esc(sc.label)}</strong></span></div>
+          ${sc.parts.map((p) => `<div style="margin-top:.6rem"><div class="between small"><span>${esc(p.label)}</span><span class="muted">${esc(p.detail)}</span></div>
+            <div class="bar mini"><span style="width:${p.value.toFixed(0)}%;${p.value < 40 ? 'background:var(--neg)' : p.value >= 75 ? 'background:var(--pos)' : ''}"></span></div></div>`).join('') || '<p class="muted">Add your salary, spending and accounts to get a score.</p>'}
+        </div>
+        <div class="panel"><h3>Ask the advisor</h3>
+          <div class="btn-row" style="flex-direction:column;align-items:stretch">${QUESTIONS.map((q) =>
+      `<button class="btn ${asked === q.id ? 'primary' : ''}" data-action="ask" data-q="${q.id}" style="text-align:left">${esc(q.q)}</button>`).join('')}</div>
+          ${asked ? `<div class="panel" style="margin:1rem 0 0;background:var(--bg)">${answer(st, asked)}</div>` : '<p class="muted small" style="margin-top:.8rem">Pick a question to get an answer based on your own numbers.</p>'}
+        </div>
+      </div>
+      <div class="panel" style="margin-top:1.2rem"><h3>What I noticed (${list.length})</h3>
+        ${list.map((i) => `<div class="alert-row ${i.level === 'danger' ? 'danger' : i.level === 'warn' ? 'warn' : ''}" style="${i.level === 'good' || i.level === 'info' ? 'background:var(--bg);border-left:4px solid ' + (i.level === 'good' ? 'var(--pos)' : 'var(--accent)') : ''}">
+          <span>${icon[i.level]} <strong>${esc(i.title)}.</strong> ${i.text}</span>${i.view ? `<button class="btn sm" data-view-link="${i.view}">Open</button>` : ''}</div>`).join('') || '<p class="muted">Nothing to report yet.</p>'}
+      </div>`;
+
+    root.onclick = (e) => {
+      const q = e.target.closest('[data-q]');
+      if (q) { asked = asked === q.dataset.q ? null : q.dataset.q; return FT.App.render(); }
+      const l = e.target.closest('[data-view-link]');
+      if (l) FT.App.navigate(l.dataset.viewLink);
+    };
+    root.onchange = null;
+  }
+
+  FT.Advisor = { metrics, score, insights, answer, QUESTIONS, render };
+})();

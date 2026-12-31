@@ -1,18 +1,226 @@
-(function(){
- 'use strict';
- const FT=window.FT=window.FT||{};
- function isOwnedCategory(name){return FT.Statements&&typeof FT.Statements.isSystemCategory==='function'?FT.Statements.isSystemCategory(name):['EMI','SIP','Card Payment','Transfer','Balance Adjustment'].indexOf(String(name||''))>=0;}
- function monthKey(m){return /^\d{4}-(0[1-9]|1[0-2])$/.test(m||'')?m:new Date().toISOString().slice(0,7);}
- function monthItems(state,month){month=monthKey(month);return(state.budget||[]).map(function(item){let carry=0;if(item.rollover){const d=new Date(+month.slice(0,4),+month.slice(5,7)-1,1);for(let n=0;n<12;n++){d.setMonth(d.getMonth()-1);const key=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'),o=(state.monthBudgets||{})[key]||{},allow=Object.prototype.hasOwnProperty.call(o,item.name)?+o[item.name]:+item.amount||0, spent=(state.expenses||[]).filter(function(x){return x.type==='expense'&&!x.source&&!isOwnedCategory(x.category)&&x.category===item.name&&(x.date||'').slice(0,7)===key;}).reduce(function(s,x){return s+(+x.amount||0);},0);carry=Math.max(0,carry+allow-spent);}}const overrides=(state.monthBudgets||{})[month]||{};return Object.assign({},item,{amount:(Object.prototype.hasOwnProperty.call(overrides,item.name)?+overrides[item.name]:+item.amount||0)+carry});});}
- function summary(state,month){state=state||{};month=monthKey(month);const tx=(state.expenses||[]).filter(function(x){return(x.date||'').slice(0,7)===month;}),manualExpenses=tx.filter(function(x){return x.type==='expense'&&!['emi','sip'].includes(x.source)&&!isOwnedCategory(x.category);}).reduce(function(s,x){return s+(+x.amount||0);},0),emis=(state.loans||[]).reduce(function(s,x){return s+(+x.emi||0);},0),sip=(state.investments||[]).reduce(function(s,x){return s+(+x.sip||0);},0)+(state.recurring||[]).filter(function(x){return x.active&&x.type==='sip';}).reduce(function(s,x){return s+(+x.amount||0);},0),items=monthItems(state,month).filter(function(x){return !isOwnedCategory(x.name);}),planned=items.filter(function(x){return x.type==='expense';}).reduce(function(s,x){return s+(+x.amount||0);},0),totalSavings=items.filter(function(x){return x.type==='saving';}).reduce(function(s,x){return s+(+x.amount||0);},0),salary=+state.salary||0,surplus=salary-manualExpenses-emis-sip-totalSavings;return{month:month,salary:salary,manualExpenses:manualExpenses,emis:emis,sip:sip,totalSavings:totalSavings,surplus:surplus,planned:planned,spent:manualExpenses,remaining:planned-manualExpenses,categories:items};}
- function alerts(state,month){state=state||{};const s=summary(state,month),out=[]; s.categories.filter(function(c){return c.type==='expense';}).forEach(function(c){const used=(state.expenses||[]).filter(function(x){return x.type==='expense'&&!x.source&&!isOwnedCategory(x.category)&&x.category===c.name&&(x.date||'').slice(0,7)===s.month;}).reduce(function(a,x){return a+(+x.amount||0);},0);if(used>c.amount)out.push({type:'budget',severity:'warning',message:c.name+' is over budget by '+FT.ui.fmt(used-c.amount)});});if(s.surplus<0)out.push({type:'surplus',severity:'error',message:'Monthly surplus is negative by '+FT.ui.fmt(-s.surplus)});(state.cards||[]).forEach(function(c){if(c.limit>0&&c.outstanding/c.limit>=.8)out.push({type:'card',severity:'warning',message:c.name+' credit utilisation is above 80%'});});(state.bills||[]).filter(function(b){return b.active!==false&&b.nextDue&&b.nextDue<=new Date().toISOString().slice(0,10);}).forEach(function(b){out.push({type:'bill',severity:'warning',message:b.name+' is due'});});return out;}
- function runHikes(){const month=new Date().toISOString().slice(0,7);if(!(FT.Storage.state.salaryPlan||[]).some(function(x){return!x.applied&&x.from<=month;}))return false;FT.Storage.commit(function(s){s.salaryPlan.forEach(function(x){if(!x.applied&&x.from<=month){s.salary=x.salary;x.applied=true;}});},{noUndo:true});return true;}
- function render(root){const state=FT.Storage.state,month=new Date().toISOString().slice(0,7),data=summary(state,month);root.innerHTML='<section class="panel"><h1>Budget</h1><div class="card-grid"><article class="card">Monthly salary <strong>'+FT.ui.fmt(data.salary)+'</strong></article><article class="card">Manual expenses <strong>'+FT.ui.fmt(data.manualExpenses)+'</strong></article><article class="card">EMIs <strong>'+FT.ui.fmt(data.emis)+'</strong></article><article class="card">SIPs <strong>'+FT.ui.fmt(data.sip)+'</strong></article><article class="card">Total savings <strong>'+FT.ui.fmt(data.totalSavings)+'</strong></article><article class="card">Surplus <strong>'+FT.ui.fmt(data.surplus)+'</strong></article></div><label>Budget month <input id="budget-month" type="month" value="'+month+'"></label><button class="button primary" id="budget-add">Add category</button><div class="table-scroll"><table><thead><tr><th>Icon</th><th>Category</th><th>Type</th><th>Planned</th><th>Spent</th><th>Rollover</th><th>Actions</th></tr></thead><tbody id="budget-rows"></tbody></table></div><h2>Salary Changes</h2><button class="button secondary" id="hike-add">Plan salary change</button><ul id="salary-changes">'+(state.salaryPlan||[]).map(function(x){return'<li>'+FT.ui.esc(x.from)+' · '+FT.ui.fmt(x.salary)+' · '+(x.applied?'Applied':'Planned')+' <button class="button secondary" data-hike-delete="'+FT.ui.esc(x.id)+'">Delete</button></li>';}).join('')+'</ul><canvas id="budget-cashflow" data-height="280"></canvas></section>';
- const rows=root.querySelector('#budget-rows'); function refresh(){const m=root.querySelector('#budget-month').value||month,items=monthItems(FT.Storage.state,m);rows.innerHTML=items.map(function(c){const spent=(FT.Storage.state.expenses||[]).filter(function(x){return x.type==='expense'&&!x.source&&!isOwnedCategory(x.category)&&x.category===c.name&&(x.date||'').slice(0,7)===m;}).reduce(function(s,x){return s+(+x.amount||0);},0);return'<tr><td>'+FT.ui.esc(c.icon)+'</td><td>'+FT.ui.esc(c.name)+'</td><td>'+FT.ui.esc(c.type)+'</td><td><label class="sr-only" for="cat-'+FT.ui.esc(c.id)+'">'+FT.ui.esc(c.name)+' budget amount</label><input id="cat-'+FT.ui.esc(c.id)+'" type="number" min="0" data-amount="'+FT.ui.esc(c.id)+'" value="'+c.amount+'"></td><td>'+FT.ui.fmt(spent)+'</td><td>'+(c.rollover?'Yes':'No')+'</td><td><button class="button secondary" data-edit="'+FT.ui.esc(c.id)+'">Edit</button> <button class="button secondary" data-delete="'+FT.ui.esc(c.id)+'">Delete</button></td></tr>';}).join('');}
- function form(item){item=item||{};FT.ui.openForm({title:item.id?'Edit category':'Add category',fields:[{name:'name',label:'Category name',type:'text',required:true},{name:'icon',label:'Icon',type:'text'},{name:'type',label:'Type',type:'select',options:[{value:'expense',label:'Expense'},{value:'saving',label:'Saving'}]},{name:'amount',label:'Monthly amount',type:'number',min:0,required:true},{name:'rollover',label:'Rollover unused amount',type:'select',options:[{value:'false',label:'No'},{value:'true',label:'Yes'}]}],onSubmit:function(v){FT.Storage.commit(function(s){const i=s.budget.findIndex(function(x){return x.id===item.id;}),x={id:item.id||FT.Storage.uid('budget'),name:v.name,icon:v.icon,type:v.type,amount:+v.amount,rollover:v.rollover==='true'};if(i<0)s.budget.push(x);else s.budget[i]=x;});}});}
- refresh();root.querySelector('#budget-month').onchange=refresh;root.querySelector('#budget-add').onclick=function(){form();};rows.addEventListener('change',function(e){const input=e.target.closest('[data-amount]');if(!input)return;const c=data.categories.find(function(x){return x.id===input.dataset.amount;});if(!c)return;FT.Storage.commit(function(s){const m=root.querySelector('#budget-month').value,base=new Date().toISOString().slice(0,7);if(m===base){const x=s.budget.find(function(y){return y.id===c.id;});if(x)x.amount=+input.value;}else{s.monthBudgets[m]=s.monthBudgets[m]||{};s.monthBudgets[m][c.name]=+input.value;}});});rows.addEventListener('click',function(e){const edit=e.target.closest('[data-edit]'),del=e.target.closest('[data-delete]');if(edit)form(data.categories.find(function(x){return x.id===edit.dataset.edit;}));if(del)FT.Storage.commit(function(s){s.budget=s.budget.filter(function(x){return x.id!==del.dataset.delete;});});});
- root.querySelector('#hike-add').onclick=function(){FT.ui.openForm({title:'Plan salary change',fields:[{name:'from',label:'Effective month',type:'month',required:true},{name:'salary',label:'New monthly salary',type:'number',min:0,required:true}],onSubmit:function(v){FT.Storage.commit(function(s){s.salaryPlan.push({id:FT.Storage.uid('salary'),from:v.from,salary:+v.salary,applied:false});});}});};root.querySelector('#salary-changes').onclick=function(e){const b=e.target.closest('[data-hike-delete]');if(b)FT.Storage.commit(function(s){s.salaryPlan=s.salaryPlan.filter(function(x){return x.id!==b.dataset.hikeDelete;});});};
- const months=Array.from({length:6},function(_,i){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-5+i);return d.toISOString().slice(0,7);});FT.Charts.cashFlow(root.querySelector('#budget-cashflow'),months,[{name:'Planned expenses',values:months.map(function(m){return summary(state,m).planned;})},{name:'Actual expenses',values:months.map(function(m){return summary(state,m).spent;})}]);
- }
- FT.Budget={summary:summary,alerts:alerts,runHikes:runHikes,render:render,monthItems:monthItems};FT.App.register({id:'budget',label:'Budget',render:render});document.addEventListener('visibilitychange',function(){if(!document.hidden)runHikes();});setTimeout(function(){try{runHikes();}catch(_){ }},0);
-}());
+/*
+ * budget.js — monthly budget with editable categories.
+ */
+(function () {
+  'use strict';
+  const FT = (window.FT = window.FT || {});
+
+  /** Compute the monthly budget summary from state. */
+  function summary(state) {
+    const manualExpenses = state.budget.filter((b) => b.type === 'expense').reduce((s, b) => s + b.amount, 0);
+    const manualSavings = state.budget.filter((b) => b.type === 'saving').reduce((s, b) => s + b.amount, 0);
+    const emis = state.loans.reduce((s, l) => s + l.emi + (l.extraMonthly || 0), 0);
+    const sip = FT.Investments ? FT.Investments.monthlySip(state) : 0;
+    const totalExpenses = manualExpenses + emis;
+    const totalSavings = manualSavings + sip;
+    return {
+      salary: state.salary, manualExpenses, manualSavings, emis, sip,
+      totalExpenses, totalSavings,
+      surplus: state.salary - totalExpenses - totalSavings
+    };
+  }
+
+  /**
+   * Warnings to show on the dashboard: categories at 80% / 100% of budget this
+   * month, EMIs that don't cover their interest, overdrawn accounts, negative surplus.
+   * Returns [{ level: 'danger' | 'warn', text, view }] with the most serious first.
+   */
+  function alerts(state) {
+    const { fmt } = FT.ui;
+    const out = [];
+    const now = new Date();
+    const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+    FT.Expenses.summary(state, key).rows.forEach((r) => {
+      if (!(r.budget > 0)) return;
+      const p = (r.spent / r.budget) * 100;
+      const icon = FT.Expenses.iconFor(state, r.name);
+      if (p >= 100) out.push({ level: 'danger', view: 'expenses', text: `${icon} ${r.name} is over budget: ${fmt(r.spent)} spent of ${fmt(r.budget)} (${p.toFixed(0)}%).` });
+      else if (p >= 80) out.push({ level: 'warn', view: 'expenses', text: `${icon} ${r.name} has used ${p.toFixed(0)}% of its budget (${fmt(r.spent)} of ${fmt(r.budget)}).` });
+    });
+
+    state.loans.forEach((l) => {
+      if (l.balance <= 0.5 || !(l.rate > 0)) return;
+      const interest = (l.balance * l.rate) / 1200;
+      if (l.emi < interest) out.push({ level: 'danger', view: 'loans', text: `🏦 ${l.name}: the EMI (${fmt(l.emi)}) is less than the monthly interest (${fmt(interest)}) — the balance is growing.` });
+      else if (l.emi < interest * 1.05) out.push({ level: 'warn', view: 'loans', text: `🏦 ${l.name}: the EMI (${fmt(l.emi)}) barely covers the monthly interest (${fmt(interest)}), so the balance hardly falls.` });
+    });
+
+    (state.cards || []).forEach((c) => {
+      if (c.outstanding <= 0) return;
+      const due = FT.Cards.nextDue(c);
+      if (!FT.Cards.paidThisMonth(c) && due.days <= 5) {
+        out.push({ level: due.days <= 1 ? 'danger' : 'warn', view: 'cards', text: `💳 ${c.name}: payment due ${due.days === 0 ? 'today' : `in ${due.days} day${due.days === 1 ? '' : 's'}`} — ${fmt(c.outstanding)} owed (minimum ${fmt(FT.Cards.minDue(c))}).` });
+      }
+      if (FT.Cards.utilization(c) >= 80) out.push({ level: 'warn', view: 'cards', text: `💳 ${c.name} is ${FT.Cards.utilization(c).toFixed(0)}% utilised — high utilisation can hurt your credit score.` });
+    });
+
+    if (FT.Bills) {
+      FT.Bills.dueSoon(state, 3).forEach((i) => {
+        const when = i.days < 0 ? `overdue by ${-i.days} day${-i.days === 1 ? '' : 's'}` : i.days === 0 ? 'due today' : `due in ${i.days} day${i.days === 1 ? '' : 's'}`;
+        out.push({ level: i.days <= 0 ? 'danger' : 'warn', view: i.kind === 'bill' ? 'bills' : i.view, text: `${i.icon} ${i.title} is ${when}${i.amount ? ' — ' + fmt(i.amount) : ''}.` });
+      });
+    }
+
+    state.accounts.forEach((a) => {
+      if (a.balance < 0) out.push({ level: 'warn', view: 'accounts', text: `💳 ${a.name} is overdrawn (${fmt(a.balance)}).` });
+    });
+    const s = summary(state);
+    if (s.surplus < 0) out.push({ level: 'warn', view: 'budget', text: `📉 Your planned monthly budget exceeds your salary by ${fmt(-s.surplus)}.` });
+
+    return out.sort((a, b) => (a.level === 'danger' ? 0 : 1) - (b.level === 'danger' ? 0 : 1));
+  }
+
+  /**
+   * Apply salary changes whose month has arrived (call inside Storage.commit).
+   * Sets the salary and scales active recurring "Salary" income rules by the same ratio.
+   * Returns how many changes were applied.
+   */
+  function applyHikes(state, now = new Date()) {
+    const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    let n = 0;
+    state.salaryPlan.filter((h) => !h.applied && h.from <= key).sort((a, b) => a.from.localeCompare(b.from)).forEach((h) => {
+      const old = state.salary;
+      state.salary = h.salary;
+      if (old > 0) {
+        state.recurring.forEach((r) => {
+          if (r.type === 'income' && r.category === 'Salary' && r.active) r.amount = Math.round((r.amount * h.salary) / old * 100) / 100;
+        });
+      }
+      h.applied = true; n++;
+    });
+    return n;
+  }
+
+  /** Apply any due salary change now (commits only when something changed). */
+  function runHikes() {
+    const S = FT.Storage;
+    const key = new Date().toLocaleDateString('en-CA').slice(0, 7);
+    if (!S.state.salaryPlan.some((h) => !h.applied && h.from <= key)) return 0;
+    let n = 0;
+    S.commit((s) => { n = applyHikes(s); }, { noUndo: true });
+    if (n && FT.ui) FT.ui.toast('Salary updated to your planned amount');
+    return n;
+  }
+
+  /* ------------------------------ Views ------------------------------ */
+
+  function categoryFields(c = {}) {
+    return [
+      { name: 'name', label: 'Category Name', type: 'text', required: true, value: c.name || '' },
+      { name: 'icon', label: 'Icon', type: 'select', options: FT.Expenses.ICON_OPTIONS, value: c.icon || FT.Expenses.iconFor(FT.Storage.state, c.name || '') },
+      { name: 'amount', label: 'Monthly Amount (₹)', type: 'number', required: true, min: 0, step: 'any', value: c.amount },
+      {
+        name: 'type', label: 'Kind', type: 'select', value: c.type || 'expense',
+        options: [{ value: 'expense', label: 'Expense' }, { value: 'saving', label: 'Saving' }]
+      }
+    ];
+  }
+
+  function renderBudget(root) {
+    const { fmt, pct, esc } = FT.ui;
+    const S = FT.Storage;
+    const st = S.state;
+    const b = summary(st);
+    const pctOf = (v) => (st.salary > 0 ? pct((v / st.salary) * 100) : '—');
+
+    const catRows = st.budget.map((c) => `<tr>
+      <td>${esc(FT.Expenses.iconFor(st, c.name))} ${esc(c.name)}</td><td><span class="tag ${c.type}">${c.type}</span></td>
+      <td class="num">${fmt(c.amount)}</td><td class="num">${pctOf(c.amount)}</td>
+      <td class="actions"><button class="btn sm" data-action="edit" data-id="${c.id}">Edit</button>
+        <button class="btn sm danger" data-action="delete" data-id="${c.id}">Delete</button></td></tr>`).join('');
+
+    root.innerHTML = `
+      <div class="view-head"><h2>Monthly Budget</h2>
+        <div><button class="btn" data-action="hike">📈 Salary Hike</button>
+        <button class="btn" data-action="salary">Edit Salary</button>
+        <button class="btn primary" data-action="add">+ Add Category</button></div></div>
+      <div class="cards small-cards">
+        <div class="card"><div class="label">Salary</div><div class="value">${fmt(b.salary)}</div></div>
+        <div class="card"><div class="label">Total Expenses</div><div class="value neg">${fmt(b.totalExpenses)}</div><div class="muted small">incl. EMIs ${fmt(b.emis)}</div></div>
+        <div class="card"><div class="label">Total Savings</div><div class="value">${fmt(b.totalSavings)}</div><div class="muted small">incl. SIP ${fmt(b.sip)}</div></div>
+        <div class="card"><div class="label">Monthly Surplus</div><div class="value ${b.surplus >= 0 ? 'pos' : 'neg'}">${fmt(b.surplus)}</div></div>
+      </div>
+      <div class="panel"><div class="table-wrap"><table>
+        <thead><tr><th>Category</th><th>Kind</th><th class="num">Amount</th><th class="num">% of salary</th><th></th></tr></thead>
+        <tbody>
+          <tr class="row-auto"><td>EMIs <span class="muted small">(auto from Loans)</span></td><td><span class="tag expense">expense</span></td><td class="num">${fmt(b.emis)}</td><td class="num">${pctOf(b.emis)}</td><td></td></tr>
+          <tr class="row-auto"><td>SIP <span class="muted small">(auto from Investments)</span></td><td><span class="tag saving">saving</span></td><td class="num">${fmt(b.sip)}</td><td class="num">${pctOf(b.sip)}</td><td></td></tr>
+          ${catRows}
+        </tbody></table></div></div>
+      ${st.salaryPlan.length ? `<div class="panel"><h3>Salary Changes</h3><div class="table-wrap"><table>
+        <thead><tr><th>Effective</th><th class="num">New salary</th><th>Status</th><th></th></tr></thead><tbody>
+        ${st.salaryPlan.slice().sort((a, c) => c.from.localeCompare(a.from)).map((h) => `<tr><td>${esc(h.from)}</td><td class="num">${fmt(h.salary)}</td>
+          <td>${h.applied ? '<span class="pos">✔ Applied</span>' : '<span class="muted">Scheduled</span>'}</td>
+          <td class="actions">${h.applied ? '' : `<button class="btn sm danger" data-action="del-hike" data-id="${h.id}">Cancel</button>`}</td></tr>`).join('')}
+        </tbody></table></div></div>` : ''}
+      <div class="panel"><h3>Monthly Cash Flow</h3>
+        <div class="chart-box"><canvas id="chart-cashflow" data-height="280"></canvas></div></div>`;
+
+    FT.Charts.cashFlow(root.querySelector('#chart-cashflow'), b);
+
+    root.onclick = (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      const cat = st.budget.find((c) => c.id === id);
+      switch (btn.dataset.action) {
+        case 'salary':
+          return FT.ui.openForm({
+            title: 'Monthly Salary',
+            fields: [{ name: 'salary', label: 'Monthly take-home salary (₹)', type: 'number', required: true, min: 0, step: 'any', value: st.salary }],
+            onSubmit(v) { S.commit((s) => { s.salary = v.salary; }); }
+          });
+        case 'hike':
+          return FT.ui.openForm({
+            title: 'Salary Hike',
+            fields: [
+              { name: 'salary', label: 'New monthly salary (₹)', type: 'number', required: true, min: 0, step: 'any', value: st.salary },
+              {
+                name: 'from', label: 'Effective from (month)', type: 'month', required: true, value: new Date().toLocaleDateString('en-CA').slice(0, 7),
+                hint: 'A future month is applied automatically when it arrives. Recurring "Salary" income rules are scaled by the same ratio.'
+              }
+            ],
+            onSubmit(v) {
+              if (!/^\d{4}-\d{2}$/.test(v.from)) throw new Error('Choose a valid month.');
+              S.commit((s) => { s.salaryPlan.push({ id: S.uid('hike'), from: v.from, salary: v.salary, applied: false }); applyHikes(s); });
+              FT.ui.toast('Salary change saved');
+            }
+          });
+        case 'del-hike':
+          return S.commit((s) => { s.salaryPlan = s.salaryPlan.filter((h) => h.id !== btn.dataset.id); });
+        case 'add':
+          return FT.ui.openForm({
+            title: 'Add Budget Category', fields: categoryFields({ amount: '' }),
+            onSubmit(v) {
+              if (!v.name.trim()) throw new Error('Name is required.');
+              S.commit((s) => { s.budget.push({ id: S.uid('b'), name: v.name.trim(), amount: v.amount, type: v.type, icon: v.icon }); });
+            }
+          });
+        case 'edit':
+          return FT.ui.openForm({
+            title: 'Edit Category', fields: categoryFields(cat),
+            onSubmit(v) {
+              if (!v.name.trim()) throw new Error('Name is required.');
+              const oldName = cat.name, newName = v.name.trim();
+              if (newName.toLowerCase() !== oldName.toLowerCase() && st.budget.some((c) => c.id !== cat.id && c.name.toLowerCase() === newName.toLowerCase())) {
+                throw new Error('Another category already has this name.');
+              }
+              S.commit((s) => {
+                Object.assign(cat, { name: newName, amount: v.amount, type: v.type, icon: v.icon });
+                if (newName !== oldName) { // keep history and recurring rules attached to the renamed category
+                  s.expenses.forEach((x) => { if (x.category === oldName) x.category = newName; });
+                  s.recurring.forEach((r) => { if (r.category === oldName) r.category = newName; });
+                }
+              });
+            }
+          });
+        case 'delete':
+          if (confirm(`Delete category "${cat.name}"?`)) S.commit((s) => { s.budget = s.budget.filter((c) => c.id !== id); });
+      }
+    };
+    root.onchange = null;
+  }
+
+  FT.Budget = { summary, alerts, applyHikes, runHikes, render: renderBudget };
+})();
