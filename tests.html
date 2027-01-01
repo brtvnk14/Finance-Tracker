@@ -835,6 +835,15 @@
           ok(FT.Storage.undo()); ok(FT.Storage.state.expenses.some(function (x) { return x.id === 'emi-old' && x.category === 'Personal Loan'; }));
         } finally { FT.Storage.commit(function () { return original; }, { noUndo: true }); }
       });
+      test('main view and sidebar use independent overflow areas', function () {
+        const sidebar=document.getElementById('sidebar'),content=document.querySelector('.content');
+        ok(sidebar&&content,'shell regions exist');
+        eq(getComputedStyle(document.body).overflow,'hidden');
+        eq(getComputedStyle(sidebar).overflowY,'auto');
+        eq(getComputedStyle(content).overflowY,'auto');
+        sidebar.scrollTop=40;const sidebarTop=sidebar.scrollTop;content.scrollTop=80;
+        eq(sidebar.scrollTop,sidebarTop);eq(content.scrollTop,80);
+      });
       testAsync('Google Sheets sync validates deployment URLs and handles Apps Script replies', async function () {
         ok(FT.Sheets.validUrl('https://script.google.com/macros/s/AKfy-test/exec'));
         ok(!FT.Sheets.validUrl('https://example.com/macros/s/test/exec'));

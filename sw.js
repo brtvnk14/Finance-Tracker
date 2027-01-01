@@ -1,7 +1,7 @@
 // Bump CACHE_VERSION whenever any cached file changes.
 'use strict';
 
-const CACHE_VERSION = '20261215-7';
+const CACHE_VERSION = '20261215-9';
 const CACHE_NAME = 'finance-tracker-' + CACHE_VERSION;
 
 const ASSETS = [
