@@ -309,7 +309,7 @@
           : '<p class="muted">No saved mappings yet.</p>'}</div>
 
       <div class="panel" id="auto-backup-panel"><h3>Automatic backup</h3><p class="muted">Checking…</p></div>
-
+      <div class="panel" id="sheets-panel"></div>
       <div class="panel"><h3>Passcode lock</h3>
         ${locked ? `<p>🔒 A passcode is set. The app locks when opened and after
             <select id="lock-idle" style="width:auto;display:inline-block">${[[0, 'never'], [1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes']]
@@ -336,6 +336,8 @@
           <button class="btn" data-action="sample">Load sample data</button>
           <button class="btn danger" data-action="clear">Erase this profile's data</button>
         </div></div>`;
+    
+    if (FT.Sheets) FT.Sheets.paint(root.querySelector('#sheets-panel'));
 
     // Automatic backup panel (status is asynchronous)
     const paintAutoBackup = () => {
